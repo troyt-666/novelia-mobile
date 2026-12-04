@@ -216,12 +216,16 @@ Acceptance:
 
 ### R5. Responsive layout
 
-- Phone layouts remain a single column.
+The [iPhone Duo layout specification](iphone-duo-reader-layout.md) specifies how
+these requirements apply to compact and expanded reading windows, system
+side controls, and fold transitions.
+
+- Compact phone windows remain a single column.
 - Reading width and page margins adapt without horizontal clipping at supported
   text sizes.
 - Larger displays retain the configurable maximum reading width.
 - Add Auto, Single Column, and Parallel Columns choices. Auto uses a stacked
-  bilingual layout on phones and may place Chinese and Japanese side by side on
+  bilingual layout in compact windows and may place Chinese and Japanese side by side on
   sufficiently wide landscape/tablet/desktop viewports.
 - In `Pages` mode, parallel bilingual content remains semantically paired while
   flowing through horizontal viewport-sized pages.

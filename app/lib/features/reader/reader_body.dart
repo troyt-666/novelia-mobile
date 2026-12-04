@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../core/layout/reader_window.dart';
 import '../../core/model/reader_models.dart';
 import 'reader_pagination.dart';
 
@@ -394,6 +395,27 @@ class _TranslationNotice extends StatelessWidget {
   }
 }
 
+EdgeInsets _paragraphInsets(
+  ReaderSettings settings, {
+  required bool dialogue,
+  required bool parallel,
+}) {
+  if (!dialogue)
+    return EdgeInsets.fromLTRB(
+      settings.pageMargin,
+      9,
+      settings.pageMargin,
+      settings.paragraphSpacing,
+    );
+  // Equal indents keep the bilingual gutter centered on the physical fold.
+  return EdgeInsets.fromLTRB(
+    settings.pageMargin + (parallel ? 8 : 10),
+    9,
+    settings.pageMargin + (parallel ? 8 : 6),
+    settings.paragraphSpacing,
+  );
+}
+
 class ReaderHorizontalBlockFragmentView extends StatelessWidget {
   const ReaderHorizontalBlockFragmentView({
     required this.item,
@@ -457,10 +479,16 @@ class ReaderHorizontalBlockFragmentView extends StatelessWidget {
               fontFamily: bodyFamily,
             ),
           );
+    final gap = ReaderWindow.of(context)?.columnGap ?? 28.0;
     final parallel =
-        chineseText != null &&
-        japaneseText != null &&
-        usesReaderParallelColumns(settings, MediaQuery.sizeOf(context).width);
+        hasTranslation &&
+        settings.readingMode == ReadingMode.chineseJapanese &&
+        usesReaderParallelColumns(
+          settings,
+          MediaQuery.sizeOf(context).width,
+          MediaQuery.textScalerOf(context),
+          gap,
+        );
     final isDialogue = item.block.kind == AlignedBlockKind.dialogue;
     final semanticLabel = [
       if (bookmarked && fragment.intraBlockOffset == 0) '已加入书签',
@@ -477,19 +505,22 @@ class ReaderHorizontalBlockFragmentView extends StatelessWidget {
           child: Stack(
             children: [
               Padding(
-                padding: EdgeInsets.fromLTRB(
-                  settings.pageMargin + (isDialogue ? 10 : 0),
-                  9,
-                  settings.pageMargin + (isDialogue ? 6 : 0),
-                  settings.paragraphSpacing,
+                padding: _paragraphInsets(
+                  settings,
+                  dialogue: isDialogue,
+                  parallel: parallel,
                 ),
                 child: parallel
                     ? Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(child: chineseText),
-                          const SizedBox(width: 28),
-                          Expanded(child: japaneseText),
+                          Expanded(
+                            child: chineseText ?? const SizedBox.shrink(),
+                          ),
+                          SizedBox(width: gap),
+                          Expanded(
+                            child: japaneseText ?? const SizedBox.shrink(),
+                          ),
                         ],
                       )
                     : Column(
@@ -625,10 +656,16 @@ class _AlignedBlockViewState extends State<ReaderAlignedBlockView> {
             ),
           );
     final viewportWidth = MediaQuery.sizeOf(context).width;
+    final gap = ReaderWindow.of(context)?.columnGap ?? 28.0;
     final parallelColumns =
         chineseText != null &&
         japaneseText != null &&
-        usesReaderParallelColumns(widget.settings, viewportWidth);
+        usesReaderParallelColumns(
+          widget.settings,
+          viewportWidth,
+          MediaQuery.textScalerOf(context),
+          gap,
+        );
 
     return Center(
       child: ConstrainedBox(
@@ -640,11 +677,10 @@ class _AlignedBlockViewState extends State<ReaderAlignedBlockView> {
           child: Stack(
             children: [
               Padding(
-                padding: EdgeInsets.fromLTRB(
-                  widget.settings.pageMargin + (isDialogue ? 10 : 0),
-                  9,
-                  widget.settings.pageMargin + (isDialogue ? 6 : 0),
-                  widget.settings.paragraphSpacing,
+                padding: _paragraphInsets(
+                  widget.settings,
+                  dialogue: isDialogue,
+                  parallel: parallelColumns,
                 ),
                 child: parallelColumns
                     ? Row(
@@ -654,7 +690,7 @@ class _AlignedBlockViewState extends State<ReaderAlignedBlockView> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Expanded(child: chineseText),
-                          const SizedBox(width: 28),
+                          SizedBox(width: gap),
                           Expanded(child: japaneseText),
                         ],
                       )

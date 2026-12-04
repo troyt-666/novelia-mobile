@@ -157,7 +157,10 @@ jobs:
   ios:
     name: Build unsigned iOS IPA
     needs: checks
-    runs-on: macos-15
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      FLUTTER_VERSION: '3.50.0'
     steps:
       - name: Check out release tag
         uses: actions/checkout@v7
@@ -197,8 +200,13 @@ jobs:
             "${app_release%+*}"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info_plist")" = \
             "${app_release##*+}"
+          xcodebuild -version
+          test "$(/usr/libexec/PlistBuddy -c 'Print :DTXcodeBuild' "$info_plist")" = "27A9275"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          test "$sdk" = "27.1"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$info_plist")" = "iphoneos$sdk"
           test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$info_plist")" = \
-            "13.0"
+            "15.0"
           if /usr/libexec/PlistBuddy -c Print "$info_plist" | grep -q 'UsageDescription'; then
             echo "Update AltStore privacy declarations before publishing." >&2
             exit 1

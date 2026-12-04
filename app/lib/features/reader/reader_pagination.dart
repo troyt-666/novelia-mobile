@@ -13,6 +13,7 @@ class ReaderPagination {
     required this.textScaler,
     this.baseTextStyle = const TextStyle(),
     this.pageBreakBefore,
+    this.columnGap = 28,
     required double viewportWidth,
     required double availableHeight,
   }) {
@@ -22,7 +23,9 @@ class ReaderPagination {
   final List<ReaderStreamItem?> items;
   final ReaderSettings settings;
   final TextScaler textScaler;
+  final double columnGap;
   final TextStyle baseTextStyle;
+
   /// Keep this entry at the page start when adding or trimming nearby content.
   final (String, int)? pageBreakBefore;
   late final List<ReaderHorizontalPage> pages;
@@ -139,13 +142,18 @@ class ReaderPagination {
     final parallel =
         translation != null &&
         showJapanese &&
-        usesReaderParallelColumns(settings, viewportWidth);
+        usesReaderParallelColumns(
+          settings,
+          viewportWidth,
+          textScaler,
+          columnGap,
+        );
     final bodyWeight = settings.bodyBold ? FontWeight.w600 : FontWeight.w400;
     final family = settings.fontFamily == ReaderFontFamily.systemSerif
         ? 'serif'
         : null;
     final columnWidth = parallel
-        ? math.max(1.0, (textWidth - 28) / 2)
+        ? math.max(1.0, (textWidth - columnGap) / 2)
         : textWidth;
     final chineseHeight = translation == null
         ? 0.0
@@ -312,9 +320,14 @@ class ReaderPagination {
     final parallel =
         translation != null &&
         showJapanese &&
-        usesReaderParallelColumns(settings, viewportWidth);
+        usesReaderParallelColumns(
+          settings,
+          viewportWidth,
+          textScaler,
+          columnGap,
+        );
     final columnWidth = parallel
-        ? math.max(1.0, (textWidth - 28) / 2)
+        ? math.max(1.0, (textWidth - columnGap) / 2)
         : textWidth;
     final bodyWeight = settings.bodyBold ? FontWeight.w600 : FontWeight.w400;
     final family = settings.fontFamily == ReaderFontFamily.systemSerif
@@ -558,9 +571,22 @@ class _ReaderHorizontalLocation {
   final int intraBlockOffset;
 }
 
-bool usesReaderParallelColumns(ReaderSettings settings, double viewportWidth) {
-  return viewportWidth >= 1000 &&
-      settings.columnLayout != ReaderColumnLayout.singleColumn;
+bool usesReaderParallelColumns(
+  ReaderSettings settings,
+  double viewportWidth,
+  TextScaler scaler,
+  double gap,
+) {
+  if (settings.columnLayout == ReaderColumnLayout.singleColumn) return false;
+  final measure = math.min(viewportWidth, settings.readingWidth);
+  // Allow for the largest paragraph indent, and keep at least fourteen
+  // full-width characters per line in each language at the selected size.
+  final column = (measure - settings.pageMargin * 2 - 16 - gap) / 2;
+  return column >=
+      14 *
+          scaler.scale(
+            math.max(settings.chineseFontSize, settings.japaneseFontSize),
+          );
 }
 
 String readerTranslationNoticeText(

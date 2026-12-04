@@ -101,7 +101,7 @@ void main() {
         version['sha256'],
         manifest.artifactFor(AppUpdatePlatform.ios).sha256,
       );
-      expect(version['minOSVersion'], '13.0');
+      expect(version['minOSVersion'], '15.0');
       expect((await generate({'RELEASE_TAG': 'v9.9.9+1'})).exitCode, isNot(0));
       expect(
         (await generate({'ANDROID_APK': '${root.path}/missing'})).exitCode,

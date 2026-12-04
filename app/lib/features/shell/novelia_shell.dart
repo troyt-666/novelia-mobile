@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/layout/reader_window.dart';
 import '../../core/account/account_models.dart';
 import '../../core/model/reader_models.dart';
 import '../../core/offline/offline_models.dart';
@@ -171,6 +172,7 @@ class NoveliaShell extends StatefulWidget {
 }
 
 class _NoveliaShellState extends State<NoveliaShell> {
+  final _pagesKey = GlobalKey();
   late int _destination = widget.initialDestination.clamp(0, 3);
   late final List<String> _recentSearches = List.of(
     widget.initialRecentSearches.take(8),
@@ -861,9 +863,56 @@ class _NoveliaShellState extends State<NoveliaShell> {
         onOpenUpdateLink: widget.onOpenUpdateLink,
       ),
     ];
-    final useRail = MediaQuery.sizeOf(context).width >= 840;
-    final content = IndexedStack(index: _destination, children: pages);
+    final window = ReaderWindow.of(context);
+    final useRail =
+        window?.useHorizontalBars != true &&
+        MediaQuery.sizeOf(context).width >= 840;
+    final content = IndexedStack(
+      key: _pagesKey,
+      index: _destination,
+      children: pages,
+    );
 
+    final slot = window?.sideSlot;
+    if (slot != null) {
+      final insets = window!.readingInsets(MediaQuery.of(context));
+      const destinations = [
+        ('发现', Icons.explore_outlined, Icons.explore),
+        ('搜索', Icons.manage_search, Icons.search),
+        ('书架', Icons.library_books_outlined, Icons.library_books),
+        ('设置', Icons.settings_outlined, Icons.settings),
+      ];
+      return Scaffold(
+        key: const ValueKey('novelia-shell'),
+        body: Stack(
+          children: [
+            Positioned.fill(
+              left: insets.left,
+              right: insets.right,
+              child: MediaQuery.removePadding(
+                context: context,
+                removeLeft: true,
+                removeRight: true,
+                child: content,
+              ),
+            ),
+            ReaderSideTools(
+              slot: slot,
+              actions: [
+                for (final (index, destination) in destinations.indexed)
+                  (
+                    label: destination.$1,
+                    icon: index == _destination
+                        ? destination.$3
+                        : destination.$2,
+                    invoke: () => _selectDestination(index),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
     return Scaffold(
       key: const ValueKey('novelia-shell'),
       body: Row(

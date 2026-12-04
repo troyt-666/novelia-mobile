@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'core/layout/reader_window.dart';
 import 'core/account/account_session_controller.dart';
 import 'core/account/account_models.dart';
 import 'core/account/remote_history_sync.dart';
@@ -1072,6 +1073,7 @@ class _NoveliaReaderAppState extends State<NoveliaReaderApp>
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'JFZ Reader',
+      builder: (_, child) => ReaderWindowHost(child: child!),
       debugShowCheckedModeBanner: false,
       restorationScopeId: 'jfzreader-app',
       locale: const Locale('zh', 'CN'),

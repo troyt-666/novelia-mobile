@@ -308,12 +308,12 @@ class WenkuEpubDocument {
       colors: palette.resolve(systemDark: dark),
       fontSize: fontSize,
       japaneseOpacity: japaneseOpacity,
-      publicationCss: _publicationCss,
     );
     final additions =
         '''
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>${_cssForStyleElement(_publicationCss)}</style>
 <style>$style</style>
 ''';
     final withHead = html.contains('</head>')
@@ -441,7 +441,6 @@ String _readerCss({
   required WenkuEpubColors colors,
   required double fontSize,
   required double japaneseOpacity,
-  required String publicationCss,
 }) {
   final background = colors.background;
   final foreground = colors.foreground;
@@ -464,7 +463,6 @@ body {
 }
 ''';
   return '''
-${_cssForStyleElement(publicationCss)}
 html {
   --reader-inline-padding: clamp(28px, 6vw, 72px);
   --reader-block-padding: clamp(60px, 8vh, 84px);
@@ -609,8 +607,20 @@ String _readerScript({required bool? japaneseFirst}) {
     const page = pageIndex();
     return {ready: layoutReady, fraction: last <= 0 ? 0 : page / last, page, pageCount: last + 1};
   };
+  let stableFraction = 0;
+  let visibleAnchor = null;
   const report = () => {
-    if (layoutReady) ReaderBridge.postMessage(JSON.stringify(metrics()));
+    if (!layoutReady) return;
+    const state = metrics();
+    stableFraction = state.fraction;
+    // Keep a DOM locator while this spine is open. A percentage alone
+    // can land on a different paragraph after changing the column width.
+    const padding = getComputedStyle(document.body);
+    const x = parseFloat(padding.paddingLeft) + 2;
+    const y = parseFloat(padding.paddingTop) + parseFloat(padding.lineHeight) / 2;
+    const element = document.elementFromPoint(x, y);
+    visibleAnchor = element?.closest('img,svg') || document.caretRangeFromPoint?.(x, y) || null;
+    ReaderBridge.postMessage(JSON.stringify(state));
   };
   const scrollToPage = (page, smooth = true) => window.scrollTo({
     left: clampPage(page) * pageDelta(),
@@ -659,12 +669,14 @@ String _readerScript({required bool? japaneseFirst}) {
     applyPendingLocation();
   };
   window.readerNext = () => {
+    if (!layoutReady) return 'within';
     const page = pageIndex();
     if (page >= lastPageIndex()) return 'boundary';
     moveToPage(page + 1);
     return 'within';
   };
   window.readerPrevious = () => {
+    if (!layoutReady) return 'within';
     const page = pageIndex();
     if (page <= 0) return 'boundary';
     moveToPage(page - 1);
@@ -738,22 +750,35 @@ String _readerScript({required bool? japaneseFirst}) {
       if (pendingLocation === null) report();
     });
   let resizeTimer;
-  window.addEventListener('resize', () => {
-    if (!layoutReady) return;
-    const progression = metrics().fraction;
+  let resizeGeneration = 0;
+  const reflow = () => {
+    if (!layoutReady && !resizeGeneration) return;
+    const generation = ++resizeGeneration;
     layoutReady = false;
     clearPageExtent();
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      afterLayout().then(() => {
-        normalizePageExtent();
-        logicalPage = Math.floor(progression * lastPageIndex());
-        layoutReady = true;
-        moveToPage(logicalPage, false);
-        report();
-      });
+    resizeTimer = setTimeout(async () => {
+      await afterLayout();
+      if (generation !== resizeGeneration) return;
+      normalizePageExtent();
+      const rect = visibleAnchor?.getClientRects()[0];
+      const page = rect && rect.height > 0
+        ? pageAtOffset(current() + rect.left)
+        : Math.round(stableFraction * lastPageIndex());
+      resizeGeneration = 0;
+      layoutReady = true;
+      moveToPage(page, false);
+      if (pendingLocation) applyPendingLocation(); else report();
     }, 100);
-  }, {passive: true});
+  };
+  window.addEventListener('resize', reflow, {passive: true});
+  window.readerUseSideTools = enabled => {
+    const property = '--reader-block-padding';
+    const next = enabled ? '20px' : '';
+    if (root.style.getPropertyValue(property) === next) return;
+    root.style.setProperty(property, next);
+    reflow();
+  };
   let pointerStart = null;
   let suppressClickUntil = 0;
   document.addEventListener('pointerdown', event => {

@@ -24,8 +24,18 @@ check(Math.abs(scrollX - progress().page * innerWidth) < 2, 'previous moves exac
 readerSetFraction(0.5);
 await wait(100);
 check(progress().page === Math.floor((progress().pageCount - 1) / 2), 'fraction maps to a logical page');
+const anchor = document.caretRangeFromPoint(parseFloat(getComputedStyle(document.body).paddingLeft) + 2,
+  parseFloat(getComputedStyle(document.body).paddingTop) + parseFloat(getComputedStyle(document.body).lineHeight) / 2);
+readerUseSideTools(true);
+window.dispatchEvent(new Event('resize'));
+await wait(350);
+check(progress().ready, 'side layout settles after overlapping resize events');
+check(getComputedStyle(document.body).paddingTop === '20px', `side tools reclaim vertical page height; padding=${getComputedStyle(document.body).paddingTop}, variable=${getComputedStyle(document.body).getPropertyValue('--reader-block-padding')}`);
+const anchorRect = anchor.getBoundingClientRect();
+check(anchorRect.left >= -1 && anchorRect.left < innerWidth, 'same reading location after side reflow');
+readerUseSideTools(false);
 readerSetFragment('start');
-await wait(100);
+await wait(350);
 check(progress().page === 0, 'fragment restores its containing page');
 check(readerPrevious() === 'boundary', 'previous at first page exits resource');
 readerNext();

@@ -298,6 +298,7 @@ void runCriticalUserJourneys({bool useDeviceViewport = false}) {
         ),
       );
       await tester.tap(oneHanded);
+      await tester.pumpAndSettle();
       final sepia = find.byKey(const ValueKey('reader-palette-sepia'));
       await tester.scrollUntilVisible(
         sepia,
@@ -307,6 +308,10 @@ void runCriticalUserJourneys({bool useDeviceViewport = false}) {
           matching: find.byType(Scrollable),
         ),
       );
+      // Keep the chip clear of the sheet header after iOS scroll settling.
+      await Scrollable.ensureVisible(tester.element(sepia), alignment: .5);
+      await tester.pumpAndSettle();
+      expect(sepia.hitTestable(), findsOneWidget);
       await tester.tap(sepia);
       await tester.tap(find.byKey(const ValueKey('settings-apply')));
       await tester.pumpAndSettle();

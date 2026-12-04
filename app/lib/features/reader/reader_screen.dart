@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart'
     show ScrollCacheExtent, ScrollDirection, SelectedContent;
 import 'package:flutter/services.dart';
 
+import '../../core/layout/reader_window.dart';
 import '../../core/model/reader_models.dart';
 import 'reader_body.dart';
 import 'reader_controls.dart';
@@ -162,7 +163,17 @@ class _ReaderScreenState extends State<ReaderScreen>
           _settings.palette,
           Theme.of(context).brightness,
         );
-        return _buildReaderChrome(colors.chrome, colors.foreground);
+        return ExcludeFocus(
+          excluding: !_chromeVisible,
+          child: ExcludeSemantics(
+            excluding: !_chromeVisible,
+            child: _buildReaderChrome(
+              context,
+              colors.chrome,
+              colors.foreground,
+            ),
+          ),
+        );
       },
     ),
   );
@@ -538,7 +549,8 @@ class _ReaderScreenState extends State<ReaderScreen>
       if (anchor != null) {
         _rebaseVerticalAnchor(
           anchor,
-          topPadding: view.padding.top / view.devicePixelRatio + 88,
+          topPadding:
+              view.padding.top / view.devicePixelRatio + _scrollTopMargin,
         );
       }
       return;
@@ -552,6 +564,38 @@ class _ReaderScreenState extends State<ReaderScreen>
         preserveUserScroll: true,
       ),
     );
+  }
+
+  Record? _windowLayout;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final media = MediaQuery.of(context);
+    final window = ReaderWindow.of(context);
+    final geometry = (
+      media.padding.horizontal,
+      window?.sideSlot?.left,
+      window?.fold,
+    );
+    final previous = _windowLayout;
+    _windowLayout = geometry;
+    if (previous == null ||
+        previous == geometry ||
+        _restoring ||
+        _readerIsInteracting) {
+      return;
+    }
+    if (_settings.layoutMode == ReaderLayoutMode.scroll) {
+      final anchor = _captureVerticalAnchor();
+      if (anchor != null) _rebaseVerticalAnchor(anchor);
+    } else {
+      final location = _pageLocationToPreserve();
+      if (location != null) {
+        _trimmedPageLocation = location;
+        _settleWindowLayout(null);
+      }
+    }
   }
 
   @override
@@ -1195,10 +1239,14 @@ class _ReaderScreenState extends State<ReaderScreen>
     return anchor;
   }
 
+  double get _scrollTopMargin =>
+      ReaderWindow.of(context)?.sideSlot == null ? 88 : _settings.pageMargin;
+
   void _rebaseVerticalAnchor((String, double) anchor, {double? topPadding}) {
     setState(() => _verticalCenterId = anchor.$1);
     _settleWindowLayout(
-      (topPadding ?? MediaQuery.paddingOf(context).top + 88) - anchor.$2,
+      (topPadding ?? MediaQuery.paddingOf(context).top + _scrollTopMargin) -
+          anchor.$2,
     );
   }
 
@@ -1514,7 +1562,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     final isTap = travel < 12 && elapsed < const Duration(milliseconds: 450);
     _clearTapCandidate();
     if (isTap) {
-      _handleReadingTap(event.position);
+      _handleReadingTap(event.localPosition);
     }
   }
 
@@ -1534,7 +1582,9 @@ class _ReaderScreenState extends State<ReaderScreen>
       _hideChrome();
       return;
     }
-    final size = MediaQuery.sizeOf(context);
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !viewport.hasSize) return;
+    final size = viewport.size;
     final inHorizontalCenter =
         point.dx >= size.width * 0.25 && point.dx <= size.width * 0.75;
     if (inHorizontalCenter) {
@@ -1657,7 +1707,12 @@ class _ReaderScreenState extends State<ReaderScreen>
 
   void _scheduleChromeDismiss() {
     _chromeDismissTimer?.cancel();
-    if (!mounted || !_chromeVisible || _restoring) return;
+    if (!mounted ||
+        !_chromeVisible ||
+        _restoring ||
+        MediaQuery.accessibleNavigationOf(context)) {
+      return;
+    }
     _chromeDismissTimer = Timer(_chromeAutoHideDelay, _hideChrome);
   }
 
@@ -1679,6 +1734,15 @@ class _ReaderScreenState extends State<ReaderScreen>
   void _runChromeAction(VoidCallback action) {
     _scheduleChromeDismiss();
     action();
+  }
+
+  Future<void> _openSidePanel(Future<void> Function() open) async {
+    _chromeDismissTimer?.cancel();
+    try {
+      await open();
+    } finally {
+      if (mounted) _scheduleChromeDismiss();
+    }
   }
 
   void _openCatalogIndex(int index) {
@@ -2021,7 +2085,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     _verticalCenterId = _items.elementAtOrNull(centerStreamIndex)?.stableId;
     final centerIndex =
         centerStreamIndex - _windowStart + (_windowStart == 0 ? 1 : 0);
-    final topPadding = MediaQuery.paddingOf(context).top + 88;
+    final topPadding = MediaQuery.paddingOf(context).top + _scrollTopMargin;
     return LayoutBuilder(
       builder: (context, constraints) => CustomScrollView(
         controller: _verticalScrollController,
@@ -2054,7 +2118,11 @@ class _ReaderScreenState extends State<ReaderScreen>
           SliverPadding(
             key: _verticalCenterKey,
             padding: EdgeInsets.only(
-              bottom: MediaQuery.paddingOf(context).bottom + 164,
+              bottom:
+                  MediaQuery.paddingOf(context).bottom +
+                  (ReaderWindow.of(context)?.sideSlot == null
+                      ? 164
+                      : _settings.pageMargin),
             ),
             sliver: SliverList.builder(
               addAutomaticKeepAlives: false,
@@ -2082,8 +2150,13 @@ class _ReaderScreenState extends State<ReaderScreen>
         // Page content should use the book surface, not permanently reserve
         // the transient chrome's full footprint. The chrome overlays pages
         // while visible and disappears during reading.
-        final topPadding = mediaPadding.top + 44;
-        final bottomPadding = mediaPadding.bottom + 44;
+        final window = ReaderWindow.of(context);
+        final gap = window?.columnGap ?? 28.0;
+        final verticalMargin = window?.sideSlot == null
+            ? 44.0
+            : _settings.pageMargin;
+        final topPadding = mediaPadding.top + verticalMargin;
+        final bottomPadding = mediaPadding.bottom + verticalMargin;
         final availableHeight = math.max(
           1.0,
           constraints.maxHeight - topPadding - bottomPadding,
@@ -2100,6 +2173,7 @@ class _ReaderScreenState extends State<ReaderScreen>
           baseTextStyle,
           constraints.maxWidth,
           availableHeight,
+          gap,
         );
         final pagination = _paginationKey == paginationKey
             ? _pagination!
@@ -2117,6 +2191,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                 baseTextStyle: baseTextStyle,
                 viewportWidth: constraints.maxWidth,
                 availableHeight: availableHeight,
+                columnGap: gap,
                 pageBreakBefore: _trimmedPageLocation,
               );
         _pagination = pagination;
@@ -2204,7 +2279,11 @@ class _ReaderScreenState extends State<ReaderScreen>
     );
   }
 
-  Widget _buildReaderChrome(Color chrome, Color foreground) {
+  Widget _buildReaderChrome(
+    BuildContext chromeContext,
+    Color chrome,
+    Color foreground,
+  ) {
     NovelChapter? currentChapter;
     for (final chapter in _loadedChapters) {
       if (chapter.id == _activeChapterId) {
@@ -2235,6 +2314,91 @@ class _ReaderScreenState extends State<ReaderScreen>
       }
     }
 
+    final slot = ReaderWindow.of(chromeContext)?.sideSlot;
+    if (slot != null) {
+      if (!_chromeVisible) return const SizedBox.shrink();
+      return Stack(
+        children: [
+          ReaderSideTools(
+            slot: slot,
+            onMenuOpened: () => _chromeDismissTimer?.cancel(),
+            onMenuClosed: _scheduleChromeDismiss,
+            background: chrome,
+            foreground: foreground,
+            actions: [
+              (
+                label: '返回',
+                icon: Icons.arrow_back,
+                invoke: () => Navigator.maybePop(context),
+              ),
+              (
+                label: '目录',
+                icon: Icons.toc,
+                invoke: () => _openSidePanel(_showCatalog),
+              ),
+              (
+                label: _settings.readingMode == ReadingMode.chineseOnly
+                    ? '显示中日对照'
+                    : '只看中文',
+                icon: Icons.translate,
+                invoke: () => _runChromeAction(_toggleMode),
+              ),
+            ],
+            overflow: [
+              (
+                label: currentBookmark ? '移除书签' : '添加书签',
+                icon: Icons.bookmark_outline,
+                invoke: _toggleBookmark,
+              ),
+              (
+                label: '译文来源 · ${_settings.translationSource.label}',
+                icon: Icons.translate,
+                invoke: () => _openSidePanel(_showTranslationSources),
+              ),
+              (
+                label: '阅读外观',
+                icon: Icons.text_fields,
+                invoke: () => _openSidePanel(_showSettings),
+              ),
+              if (currentCatalogIndex > 0)
+                (
+                  label: '上一章',
+                  icon: Icons.skip_previous,
+                  invoke: () => _openCatalogIndex(currentCatalogIndex - 1),
+                ),
+              if (currentCatalogIndex >= 0 &&
+                  currentCatalogIndex < catalog.length - 1)
+                (
+                  label: '下一章',
+                  icon: Icons.skip_next,
+                  invoke: () => _openCatalogIndex(currentCatalogIndex + 1),
+                ),
+              if (catalog.isNotEmpty)
+                (
+                  label: '阅读进度',
+                  icon: Icons.menu_book,
+                  invoke: () async {
+                    _chromeDismissTimer?.cancel();
+                    final index = await showReaderProgress(
+                      context,
+                      title: widget.novel.chineseTitle,
+                      value: math.max(0, currentCatalogIndex).toDouble(),
+                      maximum: (catalog.length - 1).toDouble(),
+                      divisions: catalog.length - 1,
+                      label: (value) =>
+                          '第 ${value.round() + 1} 章 · ${catalog[value.round()].chineseTitle}',
+                    );
+                    if (mounted) _scheduleChromeDismiss();
+                    if (mounted && index != null) {
+                      _openCatalogIndex(index.round());
+                    }
+                  },
+                ),
+            ],
+          ),
+        ],
+      );
+    }
     return Stack(
       children: [
         ReaderTopChrome(
@@ -2288,6 +2452,22 @@ class _ReaderScreenState extends State<ReaderScreen>
       ),
     );
 
+    final media = MediaQuery.of(context);
+    final window = ReaderWindow.of(context);
+    final centered = window?.readingInsets(media, centerOnFold: true);
+    final alignColumns =
+        centered != null &&
+        _settings.readingMode == ReadingMode.chineseJapanese &&
+        usesReaderParallelColumns(
+          _settings,
+          media.size.width - centered.horizontal,
+          media.textScaler,
+          window!.columnGap,
+        );
+    final insets =
+        window?.readingInsets(media, centerOnFold: alignColumns) ??
+        EdgeInsets.only(left: media.padding.left, right: media.padding.right);
+    final bookWidth = math.max(1.0, media.size.width - insets.horizontal);
     final reader = KeyboardListener(
       key: const ValueKey('reader-keyboard-navigation'),
       focusNode: _keyboardFocusNode,
@@ -2298,74 +2478,82 @@ class _ReaderScreenState extends State<ReaderScreen>
         body: Stack(
           children: [
             Positioned.fill(
-              child: Semantics(
-                label: _settings.layoutMode == ReaderLayoutMode.pages
-                    ? '分页阅读区域'
-                    : '滚动阅读区域',
-                onIncrease: () =>
-                    unawaited(_turnPage(ReaderLoadDirection.after)),
-                onDecrease: () =>
-                    unawaited(_turnPage(ReaderLoadDirection.before)),
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: (notification) {
-                    final expectedAxis =
-                        _settings.layoutMode == ReaderLayoutMode.pages
-                        ? Axis.horizontal
-                        : Axis.vertical;
-                    if (notification.metrics.axis != expectedAxis) {
-                      return false;
-                    }
-                    // A restored or catalog-selected window intentionally
-                    // starts close to its semantic anchor. Do not prepend
-                    // older items merely because the reader continues
-                    // forward from that position.
-                    final movingTowardBefore = switch (notification) {
-                      ScrollUpdateNotification(:final scrollDelta) =>
-                        (scrollDelta ?? 0) < 0,
-                      OverscrollNotification(:final overscroll) =>
-                        overscroll < 0,
-                      _ => false,
-                    };
-                    final movingTowardAfter = switch (notification) {
-                      ScrollUpdateNotification(:final scrollDelta) =>
-                        (scrollDelta ?? 0) > 0,
-                      OverscrollNotification(:final overscroll) =>
-                        overscroll > 0,
-                      _ => false,
-                    };
-                    _handleScrollMetrics(
-                      notification.metrics,
-                      movingTowardBefore: movingTowardBefore,
-                      movingTowardAfter: movingTowardAfter,
-                    );
-                    _handleReaderScroll(notification);
-                    if (notification is ScrollEndNotification) {
-                      _schedulePageMaintenance();
-                    }
-                    if (!_restoring &&
-                        !_waitingForUserScrollAfterJump &&
-                        !_preservingDynamicAnchor &&
-                        (notification is ScrollEndNotification ||
-                            notification is ScrollUpdateNotification)) {
-                      _scheduleAnchorCapture(
-                        publish: notification is ScrollEndNotification,
+              left: insets.left,
+              right: insets.right,
+              child: MediaQuery(
+                data: media.copyWith(
+                  size: Size(bookWidth, media.size.height),
+                  padding: media.padding.copyWith(left: 0, right: 0),
+                ),
+                child: Semantics(
+                  label: _settings.layoutMode == ReaderLayoutMode.pages
+                      ? '分页阅读区域'
+                      : '滚动阅读区域',
+                  onIncrease: () =>
+                      unawaited(_turnPage(ReaderLoadDirection.after)),
+                  onDecrease: () =>
+                      unawaited(_turnPage(ReaderLoadDirection.before)),
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (notification) {
+                      final expectedAxis =
+                          _settings.layoutMode == ReaderLayoutMode.pages
+                          ? Axis.horizontal
+                          : Axis.vertical;
+                      if (notification.metrics.axis != expectedAxis) {
+                        return false;
+                      }
+                      // A restored or catalog-selected window intentionally
+                      // starts close to its semantic anchor. Do not prepend
+                      // older items merely because the reader continues
+                      // forward from that position.
+                      final movingTowardBefore = switch (notification) {
+                        ScrollUpdateNotification(:final scrollDelta) =>
+                          (scrollDelta ?? 0) < 0,
+                        OverscrollNotification(:final overscroll) =>
+                          overscroll < 0,
+                        _ => false,
+                      };
+                      final movingTowardAfter = switch (notification) {
+                        ScrollUpdateNotification(:final scrollDelta) =>
+                          (scrollDelta ?? 0) > 0,
+                        OverscrollNotification(:final overscroll) =>
+                          overscroll > 0,
+                        _ => false,
+                      };
+                      _handleScrollMetrics(
+                        notification.metrics,
+                        movingTowardBefore: movingTowardBefore,
+                        movingTowardAfter: movingTowardAfter,
                       );
-                    }
-                    if (notification is ScrollEndNotification &&
-                        _pendingChapterUpdates.isNotEmpty) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        _applyPendingChapterUpdates();
-                      });
-                    }
-                    return false;
-                  },
-                  child: _settings.textSelectionEnabled
-                      ? SelectionArea(
-                          key: const ValueKey('reader-selection-area'),
-                          onSelectionChanged: _handleSelectionChanged,
-                          child: readerStream,
-                        )
-                      : readerStream,
+                      _handleReaderScroll(notification);
+                      if (notification is ScrollEndNotification) {
+                        _schedulePageMaintenance();
+                      }
+                      if (!_restoring &&
+                          !_waitingForUserScrollAfterJump &&
+                          !_preservingDynamicAnchor &&
+                          (notification is ScrollEndNotification ||
+                              notification is ScrollUpdateNotification)) {
+                        _scheduleAnchorCapture(
+                          publish: notification is ScrollEndNotification,
+                        );
+                      }
+                      if (notification is ScrollEndNotification &&
+                          _pendingChapterUpdates.isNotEmpty) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          _applyPendingChapterUpdates();
+                        });
+                      }
+                      return false;
+                    },
+                    child: _settings.textSelectionEnabled
+                        ? SelectionArea(
+                            key: const ValueKey('reader-selection-area'),
+                            onSelectionChanged: _handleSelectionChanged,
+                            child: readerStream,
+                          )
+                        : readerStream,
+                  ),
                 ),
               ),
             ),
@@ -2373,6 +2561,8 @@ class _ReaderScreenState extends State<ReaderScreen>
             // ancestor Listener runs after that hold and sees an idle scroll.
             // Translucent hit testing still delivers the touch to the reader.
             Positioned.fill(
+              left: insets.left,
+              right: insets.right,
               child: Listener(
                 key: const ValueKey('reader-center-tap-area'),
                 behavior: HitTestBehavior.translucent,

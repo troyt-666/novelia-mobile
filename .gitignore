@@ -20,6 +20,10 @@
 **/*.iml
 **/.idea/
 
+# Python migration tooling
+__pycache__/
+*.pyc
+
 # Local signing and environment files
 **/*.keystore
 **/*.jks

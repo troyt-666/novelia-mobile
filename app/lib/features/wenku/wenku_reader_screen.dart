@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../../core/layout/reader_window.dart';
 import '../../gateway/novelia/novelia_gateway.dart';
 import '../../gateway/novelia/novelia_wenku_gateway.dart';
 import '../reader/reader_volume_keys.dart';
@@ -74,9 +75,16 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
     _initialize();
   }
 
+  bool _sideTools = false;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final side = ReaderWindow.of(context)?.sideSlot != null;
+    if (_sideTools != side) {
+      _sideTools = side;
+      if (!_loading) unawaited(_applyBookMargins());
+    }
     final brightness = Theme.of(context).brightness;
     final changed = _lastBrightness != null && _lastBrightness != brightness;
     _lastBrightness = brightness;
@@ -241,10 +249,18 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
     }
   }
 
+  Future<void> _applyBookMargins() async {
+    await _controller?.runJavaScript(
+      "window.readerUseSideTools?.(${_sideTools ? 'true' : 'false'});",
+    );
+  }
+
   Future<void> _restoreWithinSpine() async {
     final controller = _controller;
     if (controller == null) return;
     final generation = _spineGeneration;
+    await _applyBookMargins();
+    if (!mounted || generation != _spineGeneration) return;
     final fragment = _pendingFragment;
     if (fragment != null) {
       await controller.runJavaScript(
@@ -390,6 +406,12 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final window = ReaderWindow.of(context);
+    final slot = window?.sideSlot;
+    final insets =
+        window?.readingInsets(media) ??
+        EdgeInsets.only(left: media.padding.left, right: media.padding.right);
     final colors = Theme.of(context).colorScheme;
     final readerColors = _resolvedColors();
     final reader = Focus(
@@ -409,7 +431,13 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
               )
             else ...[
               if (_controller != null)
-                Positioned.fill(child: WebViewWidget(controller: _controller!)),
+                Positioned.fill(
+                  left: insets.left,
+                  right: insets.right,
+                  top: slot == null ? 0 : media.padding.top,
+                  bottom: slot == null ? 0 : media.padding.bottom,
+                  child: WebViewWidget(controller: _controller!),
+                ),
               if (_loading)
                 Positioned.fill(
                   child: ColoredBox(
@@ -418,47 +446,84 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
                   ),
                 ),
             ],
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: IgnorePointer(
-                ignoring: !_controlsVisible,
-                child: AnimatedOpacity(
-                  opacity: _controlsVisible ? 1 : 0,
-                  duration: const Duration(milliseconds: 160),
-                  child: SafeArea(
-                    bottom: false,
-                    child: Material(
-                      color: colors.surfaceContainer.withValues(alpha: .96),
-                      child: SizedBox(
-                        height: 64,
-                        child: Row(
-                          children: [
-                            const BackButton(),
-                            Expanded(
-                              child: Text(
-                                widget.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.titleLarge,
+            if (slot != null && _controlsVisible && !_fontMenuVisible)
+              ReaderSideTools(
+                slot: slot,
+                actions: [
+                  (
+                    label: '返回',
+                    icon: Icons.arrow_back,
+                    invoke: () => Navigator.maybePop(context),
+                  ),
+                  if (_failure == null) ...[
+                    (label: '目录', icon: Icons.toc, invoke: _showContents),
+                    (
+                      label: '阅读设置',
+                      icon: Icons.text_fields,
+                      invoke: () => setState(() => _fontMenuVisible = true),
+                    ),
+                  ],
+                ],
+                overflow: [
+                  if (_failure == null)
+                    (
+                      label: '阅读进度',
+                      icon: Icons.menu_book,
+                      invoke: () async {
+                        final progress = await showReaderProgress(
+                          context,
+                          title: widget.title,
+                          value: _overallProgress,
+                          maximum: 1,
+                          label: (n) => '${(n * 100).round()}%',
+                        );
+                        if (mounted && progress != null) await _seek(progress);
+                      },
+                    ),
+                ],
+              ),
+            if (slot == null)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  ignoring: !_controlsVisible,
+                  child: AnimatedOpacity(
+                    opacity: _controlsVisible ? 1 : 0,
+                    duration: const Duration(milliseconds: 160),
+                    child: SafeArea(
+                      bottom: false,
+                      child: Material(
+                        color: colors.surfaceContainer.withValues(alpha: .96),
+                        child: SizedBox(
+                          height: 64,
+                          child: Row(
+                            children: [
+                              const BackButton(),
+                              Expanded(
+                                child: Text(
+                                  widget.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                ),
                               ),
-                            ),
-                            IconButton(
-                              tooltip: '目录',
-                              onPressed: _showContents,
-                              icon: const Icon(Icons.toc),
-                            ),
-                            const SizedBox(width: 8),
-                          ],
+                              IconButton(
+                                tooltip: '目录',
+                                onPressed: _showContents,
+                                icon: const Icon(Icons.toc),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-            if (_failure == null)
+            if (_failure == null && slot == null)
               Positioned(
                 left: 0,
                 right: 0,
@@ -509,14 +574,18 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
               ),
             if (_fontMenuVisible && _failure == null)
               Positioned.fill(
-                child: WenkuReaderSettingsOverlay(
-                  currentFontSize: _fontSize,
-                  palette: _palette,
-                  japaneseOpacity: _japaneseOpacity,
-                  onDismiss: () => setState(() => _fontMenuVisible = false),
-                  onFontSizeSelected: _setFontSize,
-                  onPaletteSelected: _setPalette,
-                  onJapaneseOpacitySelected: _setJapaneseOpacity,
+                left: insets.left,
+                right: insets.right,
+                child: DisplayFeatureSubScreen(
+                  child: WenkuReaderSettingsOverlay(
+                    currentFontSize: _fontSize,
+                    palette: _palette,
+                    japaneseOpacity: _japaneseOpacity,
+                    onDismiss: () => setState(() => _fontMenuVisible = false),
+                    onFontSizeSelected: _setFontSize,
+                    onPaletteSelected: _setPalette,
+                    onJapaneseOpacitySelected: _setJapaneseOpacity,
+                  ),
                 ),
               ),
           ],

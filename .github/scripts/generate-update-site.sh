@@ -204,7 +204,7 @@ jq -n \
             downloadURL: $iosUrl,
             size: $iosSize,
             sha256: $iosSha256,
-            minOSVersion: "13.0"
+            minOSVersion: "15.0"
           }
         ],
         appPermissions: {
