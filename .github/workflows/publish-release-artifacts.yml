@@ -423,10 +423,19 @@ jobs:
           echo "APP_BUILD_NUMBER=${app_release##*+}" >> "$GITHUB_ENV"
           gh release view "$RELEASE_TAG" \
             --repo "$GH_REPO" \
-            --json body,publishedAt,url > "$RUNNER_TEMP/release.json"
+            --json body,publishedAt,url,assets > "$RUNNER_TEMP/release.json"
           jq -r '.body // ""' "$RUNNER_TEMP/release.json" > "$RUNNER_TEMP/release-notes.md"
           echo "RELEASE_PUBLISHED_AT=$(jq -r .publishedAt "$RUNNER_TEMP/release.json")" >> "$GITHUB_ENV"
           echo "RELEASE_PAGE_URL=$(jq -r .url "$RUNNER_TEMP/release.json")" >> "$GITHUB_ENV"
+          android_url="$(jq -r '.assets[] | select(.name | endswith("-android.apk")) | .url' "$RUNNER_TEMP/release.json" | head -n 1)"
+          ios_url="$(jq -r '.assets[] | select(.name | endswith("-ios-unsigned.ipa")) | .url' "$RUNNER_TEMP/release.json" | head -n 1)"
+          macos_url="$(jq -r '.assets[] | select(.name | endswith("-macos.dmg")) | .url' "$RUNNER_TEMP/release.json" | head -n 1)"
+          test -n "$android_url"
+          test -n "$ios_url"
+          test -n "$macos_url"
+          echo "ANDROID_DOWNLOAD_URL=$android_url" >> "$GITHUB_ENV"
+          echo "IOS_DOWNLOAD_URL=$ios_url" >> "$GITHUB_ENV"
+          echo "MACOS_DOWNLOAD_URL=$macos_url" >> "$GITHUB_ENV"
 
       - name: Generate update manifest and AltStore source
         env:

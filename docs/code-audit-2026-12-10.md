@@ -115,10 +115,14 @@
 
 ## 四、Batch 4：架构拆解、无障碍与 CI 加固
 
-- [x] **PR CI 补全**：已新增 `.github/workflows/ci.yml` 在 PR / push 到 `main` 时运行 `flutter analyze`、`flutter test` 与 `tools/legacy_novelia_migration/tests/`。（注：发布工作流 SDK 统一与 `generate-update-site.sh` 真实资产 URL 仍留待下次发版前统一核对。）
-- [ ] **HTTP 公共基类抽离**：合并 4 个 HTTP Gateway 重复的请求/超时/401 单飞刷新/错误映射/JSON 解析器。
-- [ ] **无障碍与排版清理**：移除 `reader_body.dart` 段落上的 `excludeSemantics: true`，避免破坏 VoiceOver 选字与日文读音；固定高度控制栏改为 `ConstrainedBox(minHeight: ...)` 兼容大字体。
-- [ ] **渐进拆解巨型文件 & 清理死代码**：从 `main.dart` / `reader_screen.dart` / `sqlite_offline_repository.dart` 抽离独立组件与控制器，清理未使用的 `LocalStateRepository` / `notify_new_chapters` / `lib/fixtures`（视测试依赖渐进迁移）。
+- [x] **PR CI 与发版资产 URL 加固**：新增 `.github/workflows/ci.yml` 在 PR / push 到 `main` 时运行 `flutter analyze`、`flutter test` 与 `tools/legacy_novelia_migration/tests/`；`.github/workflows/publish-release-artifacts.yml` 改为从 `gh release view --json assets` 读取真实资产下载链接传入 `.github/scripts/generate-update-site.sh`（避免 `+` 标签名手工拼接错链）。
+- [x] **HTTP 公共基类抽离与阅读器预取生命周期**：新增 `app/lib/gateway/novelia/novelia_http_client.dart`（`NoveliaHttpClient` + `NoveliaJsonReader`），统一 4 个 HTTP Gateway 的连接池、总超时、`request.abort()`、流式字节上限、401 刷新与匿名回退、JSON 解析与错误映射；为 `ReaderChapterDataSource` / `_NoveliaReaderWindowSession` 补充 `dispose()` 退出取消机制。
+- [x] **无障碍与排版清理**：移除 `reader_body.dart` 段落上的 `excludeSemantics: true`，保留 `zh-CN`/`ja-JP` 原生文本语义与独立书签语义；`reader_controls.dart` 的顶部/底部固定高度工具栏改为 `ConstrainedBox(minHeight: ...)` 兼容大字体。
+- [x] **大颗粒巨型文件拆解 & 死代码清理**：
+  - `sqlite_offline_repository.dart`（2,314 → 189 LOC）按领域拆分为 `sqlite_offline_downloads_part.dart`、`sqlite_offline_catalog_part.dart`、`sqlite_offline_state_part.dart`（与 `backup_repository.dart` 并列），并清理未使用的 `LocalStateRepository` 接口；
+  - `main.dart`（1,403 → 818 LOC）抽离 `app/lib/app/app_runtime.dart`、`app_account_actions.dart`、`app_reader_launcher.dart`、`app_download_manager.dart`；
+  - `reader_screen.dart`（2,642 → 667 LOC）按职责拆分为 `reader_window_part.dart`、`reader_input_part.dart`、`reader_sheets_part.dart`、`reader_views_part.dart`；`reader_controls.dart`（1,219 → 468 LOC）拆出 `reader_catalog_sheet.dart` 与 `reader_settings_sheet.dart`；
+  - `discover_screen.dart`（1,210 → 754 LOC）抽离 `discover_widgets.dart`。
 
 ---
 

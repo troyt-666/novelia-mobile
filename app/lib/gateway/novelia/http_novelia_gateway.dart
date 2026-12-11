@@ -1,9 +1,7 @@
-import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'novelia_gateway.dart';
+import 'novelia_http_client.dart';
 import 'novelia_request_policy.dart';
 
 class NoveliaJsonCodec {
@@ -13,61 +11,74 @@ class NoveliaJsonCodec {
     Object? json, {
     String? assumedFavoriteFolderId,
   }) {
-    final root = _map(json, 'catalog page');
+    final root = NoveliaJsonReader.map(json, 'catalog page');
     return NoveliaPage(
-      items: _list(root['items'], 'catalog items')
+      items: NoveliaJsonReader.list(root['items'], 'catalog items')
           .map(
             (item) => _decodeNovelOutline(
-              _map(item, 'catalog item'),
+              NoveliaJsonReader.map(item, 'catalog item'),
               assumedFavoriteFolderId: assumedFavoriteFolderId,
             ),
           )
           .toList(growable: false),
-      pageCount: _integer(root['pageNumber'], 'pageNumber'),
+      pageCount: NoveliaJsonReader.integer(root['pageNumber'], 'pageNumber'),
     );
   }
 
   NoveliaNovelDetails decodeNovel(NoveliaNovelKey key, Object? json) {
-    final root = _map(json, 'novel');
+    final root = NoveliaJsonReader.map(json, 'novel');
     return NoveliaNovelDetails(
       key: key,
-      japaneseTitle: _string(root['titleJp'], 'titleJp'),
-      chineseTitle: _optionalString(root['titleZh']),
-      authors: _list(root['authors'], 'authors')
+      japaneseTitle: NoveliaJsonReader.string(root['titleJp'], 'titleJp'),
+      chineseTitle: NoveliaJsonReader.optionalString(root['titleZh']),
+      authors: NoveliaJsonReader.list(root['authors'], 'authors')
           .map((author) {
-            final value = _map(author, 'author');
-            return NoveliaAuthor(name: _string(value['name'], 'author.name'));
-          })
-          .toList(growable: false),
-      publicationType: _optionalString(root['type']),
-      attentions: _strings(root['attentions'], 'attentions'),
-      keywords: _strings(root['keywords'], 'keywords'),
-      points: _optionalInteger(root['points'], 'points'),
-      totalCharacters: _optionalInteger(
-        root['totalCharacters'],
-        'totalCharacters',
-      ),
-      japaneseIntroduction: _string(root['introductionJp'], 'introductionJp'),
-      chineseIntroduction: _optionalString(root['introductionZh']),
-      toc: _list(root['toc'], 'toc')
-          .map((entry) {
-            final value = _map(entry, 'toc item');
-            return NoveliaTocEntry(
-              japaneseTitle: _string(value['titleJp'], 'toc.titleJp'),
-              chineseTitle: _optionalString(value['titleZh']),
-              chapterId: _optionalString(value['chapterId']),
-              createdAt: _epochSeconds(value['createAt'], 'toc.createAt'),
+            final value = NoveliaJsonReader.map(author, 'author');
+            return NoveliaAuthor(
+              name: NoveliaJsonReader.string(value['name'], 'author.name'),
             );
           })
           .toList(growable: false),
-      visited: _optionalInteger(root['visited'], 'visited'),
-      syncedAt: _epochSeconds(root['syncAt'], 'syncAt'),
-      originalChapters: _integerOrZero(root['jp'], 'jp'),
-      baiduChapters: _integerOrZero(root['baidu'], 'baidu'),
-      youdaoChapters: _integerOrZero(root['youdao'], 'youdao'),
-      gptChapters: _integerOrZero(root['gpt'], 'gpt'),
-      sakuraChapters: _integerOrZero(root['sakura'], 'sakura'),
-      favoriteFolderId: _optionalString(root['favored']),
+      publicationType: NoveliaJsonReader.optionalString(root['type']),
+      attentions: NoveliaJsonReader.strings(root['attentions'], 'attentions'),
+      keywords: NoveliaJsonReader.strings(root['keywords'], 'keywords'),
+      points: NoveliaJsonReader.optionalInteger(root['points'], 'points'),
+      totalCharacters: NoveliaJsonReader.optionalInteger(
+        root['totalCharacters'],
+        'totalCharacters',
+      ),
+      japaneseIntroduction: NoveliaJsonReader.string(
+        root['introductionJp'],
+        'introductionJp',
+      ),
+      chineseIntroduction: NoveliaJsonReader.optionalString(
+        root['introductionZh'],
+      ),
+      toc: NoveliaJsonReader.list(root['toc'], 'toc')
+          .map((entry) {
+            final value = NoveliaJsonReader.map(entry, 'toc item');
+            return NoveliaTocEntry(
+              japaneseTitle: NoveliaJsonReader.string(
+                value['titleJp'],
+                'toc.titleJp',
+              ),
+              chineseTitle: NoveliaJsonReader.optionalString(value['titleZh']),
+              chapterId: NoveliaJsonReader.optionalString(value['chapterId']),
+              createdAt: NoveliaJsonReader.epochSeconds(
+                value['createAt'],
+                'toc.createAt',
+              ),
+            );
+          })
+          .toList(growable: false),
+      visited: NoveliaJsonReader.optionalInteger(root['visited'], 'visited'),
+      syncedAt: NoveliaJsonReader.epochSeconds(root['syncAt'], 'syncAt'),
+      originalChapters: NoveliaJsonReader.integerOrZero(root['jp'], 'jp'),
+      baiduChapters: NoveliaJsonReader.integerOrZero(root['baidu'], 'baidu'),
+      youdaoChapters: NoveliaJsonReader.integerOrZero(root['youdao'], 'youdao'),
+      gptChapters: NoveliaJsonReader.integerOrZero(root['gpt'], 'gpt'),
+      sakuraChapters: NoveliaJsonReader.integerOrZero(root['sakura'], 'sakura'),
+      favoriteFolderId: NoveliaJsonReader.optionalString(root['favored']),
     );
   }
 
@@ -76,27 +87,35 @@ class NoveliaJsonCodec {
     String chapterId,
     Object? json,
   ) {
-    final root = _map(json, 'chapter');
+    final root = NoveliaJsonReader.map(json, 'chapter');
     return NoveliaChapterPayload(
       key: key,
       chapterId: chapterId,
-      japaneseTitle: _string(root['titleJp'], 'titleJp'),
-      chineseTitle: _optionalString(root['titleZh']),
-      novelJapaneseTitle: _optionalString(root['novelTitleJp']),
-      novelChineseTitle: _optionalString(root['novelTitleZh']),
-      previousChapterId: _optionalString(root['prevId']),
-      nextChapterId: _optionalString(root['nextId']),
-      originalParagraphs: _strings(root['paragraphs'], 'paragraphs'),
-      baiduParagraphs: _optionalStrings(
+      japaneseTitle: NoveliaJsonReader.string(root['titleJp'], 'titleJp'),
+      chineseTitle: NoveliaJsonReader.optionalString(root['titleZh']),
+      novelJapaneseTitle: NoveliaJsonReader.optionalString(
+        root['novelTitleJp'],
+      ),
+      novelChineseTitle: NoveliaJsonReader.optionalString(root['novelTitleZh']),
+      previousChapterId: NoveliaJsonReader.optionalString(root['prevId']),
+      nextChapterId: NoveliaJsonReader.optionalString(root['nextId']),
+      originalParagraphs: NoveliaJsonReader.strings(
+        root['paragraphs'],
+        'paragraphs',
+      ),
+      baiduParagraphs: NoveliaJsonReader.optionalStrings(
         root['baiduParagraphs'],
         'baiduParagraphs',
       ),
-      youdaoParagraphs: _optionalStrings(
+      youdaoParagraphs: NoveliaJsonReader.optionalStrings(
         root['youdaoParagraphs'],
         'youdaoParagraphs',
       ),
-      gptParagraphs: _optionalStrings(root['gptParagraphs'], 'gptParagraphs'),
-      sakuraParagraphs: _optionalStrings(
+      gptParagraphs: NoveliaJsonReader.optionalStrings(
+        root['gptParagraphs'],
+        'gptParagraphs',
+      ),
+      sakuraParagraphs: NoveliaJsonReader.optionalStrings(
         root['sakuraParagraphs'],
         'sakuraParagraphs',
       ),
@@ -108,8 +127,8 @@ class NoveliaJsonCodec {
     int pageSize = 10,
   }) {
     if (pageSize <= 0) throw ArgumentError.value(pageSize, 'pageSize');
-    final root = _map(json, 'comment page');
-    final total = _integer(root['total'], 'comment total');
+    final root = NoveliaJsonReader.map(json, 'comment page');
+    final total = NoveliaJsonReader.integer(root['total'], 'comment total');
     if (total < 0) {
       throw const NoveliaGatewayException(
         NoveliaGatewayFailureKind.invalidResponse,
@@ -117,8 +136,13 @@ class NoveliaJsonCodec {
       );
     }
     return NoveliaPage(
-      items: _list(root['items'], 'comment items')
-          .map((item) => _decodeComment(_map(item, 'comment'), depth: 0))
+      items: NoveliaJsonReader.list(root['items'], 'comment items')
+          .map(
+            (item) => _decodeComment(
+              NoveliaJsonReader.map(item, 'comment'),
+              depth: 0,
+            ),
+          )
           .toList(growable: false),
       pageCount: (total + pageSize - 1) ~/ pageSize,
     );
@@ -130,24 +154,31 @@ class NoveliaJsonCodec {
   }) {
     return NoveliaNovelOutline(
       key: NoveliaNovelKey(
-        providerId: _string(value['providerId'], 'providerId'),
-        novelId: _string(value['novelId'], 'novelId'),
+        providerId: NoveliaJsonReader.string(value['providerId'], 'providerId'),
+        novelId: NoveliaJsonReader.string(value['novelId'], 'novelId'),
       ),
-      japaneseTitle: _string(value['titleJp'], 'titleJp'),
-      chineseTitle: _optionalString(value['titleZh']),
-      publicationType: _optionalString(value['type']),
-      extra: _optionalString(value['extra']),
-      attentions: _strings(value['attentions'], 'attentions'),
-      keywords: _strings(value['keywords'], 'keywords'),
-      totalChapters: _integer(value['total'], 'total'),
-      originalChapters: _integerOrZero(value['jp'], 'jp'),
-      baiduChapters: _integerOrZero(value['baidu'], 'baidu'),
-      youdaoChapters: _integerOrZero(value['youdao'], 'youdao'),
-      gptChapters: _integerOrZero(value['gpt'], 'gpt'),
-      sakuraChapters: _integerOrZero(value['sakura'], 'sakura'),
-      updatedAt: _epochSeconds(value['updateAt'], 'updateAt'),
+      japaneseTitle: NoveliaJsonReader.string(value['titleJp'], 'titleJp'),
+      chineseTitle: NoveliaJsonReader.optionalString(value['titleZh']),
+      publicationType: NoveliaJsonReader.optionalString(value['type']),
+      extra: NoveliaJsonReader.optionalString(value['extra']),
+      attentions: NoveliaJsonReader.strings(value['attentions'], 'attentions'),
+      keywords: NoveliaJsonReader.strings(value['keywords'], 'keywords'),
+      totalChapters: NoveliaJsonReader.integer(value['total'], 'total'),
+      originalChapters: NoveliaJsonReader.integerOrZero(value['jp'], 'jp'),
+      baiduChapters: NoveliaJsonReader.integerOrZero(value['baidu'], 'baidu'),
+      youdaoChapters: NoveliaJsonReader.integerOrZero(
+        value['youdao'],
+        'youdao',
+      ),
+      gptChapters: NoveliaJsonReader.integerOrZero(value['gpt'], 'gpt'),
+      sakuraChapters: NoveliaJsonReader.integerOrZero(
+        value['sakura'],
+        'sakura',
+      ),
+      updatedAt: NoveliaJsonReader.epochSeconds(value['updateAt'], 'updateAt'),
       favoriteFolderId:
-          _optionalString(value['favored']) ?? assumedFavoriteFolderId,
+          NoveliaJsonReader.optionalString(value['favored']) ??
+          assumedFavoriteFolderId,
     );
   }
 
@@ -161,9 +192,9 @@ class NoveliaJsonCodec {
         'Novel Comment reply nesting exceeded the supported limit.',
       );
     }
-    final status = _integer(value['status'], 'comment.status');
+    final status = NoveliaJsonReader.integer(value['status'], 'comment.status');
     final createdAt = DateTime.tryParse(
-      _string(value['createdAt'], 'comment.createdAt'),
+      NoveliaJsonReader.string(value['createdAt'], 'comment.createdAt'),
     );
     if (status < 0 || status > 2 || createdAt == null) {
       throw const NoveliaGatewayException(
@@ -173,102 +204,29 @@ class NoveliaJsonCodec {
     }
     final replies = value['replies'] == null
         ? const <Object?>[]
-        : _list(
-            _map(value['replies'], 'comment.replies')['items'],
+        : NoveliaJsonReader.list(
+            NoveliaJsonReader.map(value['replies'], 'comment.replies')['items'],
             'comment.replies.items',
           );
     return NoveliaComment(
-      id: _integer(value['id'], 'comment.id').toString(),
-      username: _string(value['authorUsername'], 'comment.authorUsername'),
-      content: _string(value['content'], 'comment.content'),
+      id: NoveliaJsonReader.integer(value['id'], 'comment.id').toString(),
+      username: NoveliaJsonReader.string(
+        value['authorUsername'],
+        'comment.authorUsername',
+      ),
+      content: NoveliaJsonReader.string(value['content'], 'comment.content'),
       // Hidden, deleted, and blacklisted-author comments suppress their body.
       hidden: status != 0 || value['authorBlocked'] == true,
       createdAt: createdAt.toUtc(),
       replies: replies
           .map(
-            (reply) =>
-                _decodeComment(_map(reply, 'comment reply'), depth: depth + 1),
+            (reply) => _decodeComment(
+              NoveliaJsonReader.map(reply, 'comment reply'),
+              depth: depth + 1,
+            ),
           )
           .toList(growable: false),
     );
-  }
-
-  static Map<String, Object?> _map(Object? value, String field) {
-    if (value is Map<String, Object?>) return value;
-    if (value is Map) {
-      return value.map((key, value) => MapEntry('$key', value));
-    }
-    throw NoveliaGatewayException(
-      NoveliaGatewayFailureKind.invalidResponse,
-      'Expected $field to be an object.',
-    );
-  }
-
-  static List<Object?> _list(Object? value, String field) {
-    if (value is List) return value;
-    throw NoveliaGatewayException(
-      NoveliaGatewayFailureKind.invalidResponse,
-      'Expected $field to be a list.',
-    );
-  }
-
-  static String _string(Object? value, String field) {
-    if (value is String) return value;
-    throw NoveliaGatewayException(
-      NoveliaGatewayFailureKind.invalidResponse,
-      'Expected $field to be text.',
-    );
-  }
-
-  static String? _optionalString(Object? value) {
-    if (value == null) return null;
-    if (value is! String) {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.invalidResponse,
-        'Expected an optional text field to be text.',
-      );
-    }
-    final trimmed = value.trim();
-    return trimmed.isEmpty ? null : value;
-  }
-
-  static int _integer(Object? value, String field) {
-    if (value is int) return value;
-    if (value is num && value.isFinite && value == value.roundToDouble()) {
-      return value.toInt();
-    }
-    throw NoveliaGatewayException(
-      NoveliaGatewayFailureKind.invalidResponse,
-      'Expected $field to be an integer.',
-    );
-  }
-
-  static int? _optionalInteger(Object? value, String field) {
-    if (value == null) return null;
-    return _integer(value, field);
-  }
-
-  static int _integerOrZero(Object? value, String field) {
-    if (value == null) return 0;
-    return _integer(value, field);
-  }
-
-  static List<String> _strings(Object? value, String field) {
-    return _list(
-      value,
-      field,
-    ).map((item) => _string(item, field)).toList(growable: false);
-  }
-
-  static List<String> _optionalStrings(Object? value, String field) {
-    if (value == null) return const [];
-    return _strings(value, field);
-  }
-
-  static DateTime? _epochSeconds(Object? value, String field) {
-    if (value == null) return null;
-    final seconds = _integer(value, field);
-    return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
   }
 }
 
@@ -283,19 +241,16 @@ class HttpNoveliaGateway implements NoveliaGateway {
     this.codec = const NoveliaJsonCodec(),
   }) : baseUri = baseUri ?? Uri.parse('https://n.novelia.cc/api/'),
        commentsBaseUri = commentsBaseUri ?? noveliaCommentsBaseUri,
-       _client = client ?? HttpClient(),
-       _ownsClient = client == null {
-    if (_ownsClient) {
-      _client.connectionTimeout = requestTimeout;
-    }
-  }
+       _http = NoveliaHttpClient(
+         client: client,
+         requestTimeout: requestTimeout,
+       );
 
   final Uri baseUri;
   final Uri commentsBaseUri;
   final Duration requestTimeout;
   final int maximumResponseBytes;
-  final HttpClient _client;
-  final bool _ownsClient;
+  final NoveliaHttpClient _http;
   final NoveliaAccessTokenProvider? accessTokenProvider;
   final NoveliaJsonCodec codec;
 
@@ -312,7 +267,7 @@ class HttpNoveliaGateway implements NoveliaGateway {
     NoveliaRankingQuery query,
   ) async {
     final json = await _getJson(
-      'novel/rank/${_segment(query.providerId)}',
+      'novel/rank/${NoveliaHttpClient.encodeSegment(query.providerId)}',
       query: query.parameters,
     );
     return codec.decodeNovelPage(json);
@@ -321,7 +276,7 @@ class HttpNoveliaGateway implements NoveliaGateway {
   @override
   Future<NoveliaNovelDetails> getNovel(NoveliaNovelKey key) async {
     final json = await _getJson(
-      'novel/${_segment(key.providerId)}/${_segment(key.novelId)}',
+      'novel/${NoveliaHttpClient.encodeSegment(key.providerId)}/${NoveliaHttpClient.encodeSegment(key.novelId)}',
     );
     return codec.decodeNovel(key, json);
   }
@@ -333,7 +288,7 @@ class HttpNoveliaGateway implements NoveliaGateway {
     void Function(int bytesReceived, int? totalBytes)? onReceiveProgress,
   }) async {
     final json = await _getJson(
-      'novel/${_segment(key.providerId)}/${_segment(key.novelId)}/chapter/${_segment(chapterId)}',
+      'novel/${NoveliaHttpClient.encodeSegment(key.providerId)}/${NoveliaHttpClient.encodeSegment(key.novelId)}/chapter/${NoveliaHttpClient.encodeSegment(chapterId)}',
       onReceiveProgress: onReceiveProgress,
     );
     return codec.decodeChapter(key, chapterId, json);
@@ -346,16 +301,16 @@ class HttpNoveliaGateway implements NoveliaGateway {
     int pageSize = 10,
   }) async {
     final json = await _getJson(
-      commentsBaseUri.resolve(_segment(key.commentSite)).toString(),
+      commentsBaseUri
+          .resolve(NoveliaHttpClient.encodeSegment(key.commentSite))
+          .toString(),
       query: {'page': '${page + 1}', 'page_size': '$pageSize'},
       allowAnonymousFallback: true,
     );
     return codec.decodeCommentPage(json, pageSize: pageSize);
   }
 
-  void close() {
-    if (_ownsClient) _client.close(force: true);
-  }
+  void close() => _http.close();
 
   Future<Object?> _getJson(
     String relativePath, {
@@ -363,171 +318,22 @@ class HttpNoveliaGateway implements NoveliaGateway {
     void Function(int bytesReceived, int? totalBytes)? onReceiveProgress,
     bool allowAnonymousFallback = false,
   }) async {
-    final resolved = baseUri.resolve(relativePath);
-    final uri = query == null
-        ? resolved
-        : resolved.replace(queryParameters: query);
-    try {
-      var token = await accessTokenProvider?.call(forceRefresh: false);
-      var exchange = await _sendGet(
-        uri,
-        token: token,
-        onReceiveProgress: onReceiveProgress,
-      );
-      if (exchange.statusCode == 401 &&
-          token != null &&
-          token.trim().isNotEmpty &&
-          accessTokenProvider != null) {
-        final refreshed = await accessTokenProvider!(forceRefresh: true);
-        if (refreshed != null && refreshed.trim().isNotEmpty) {
-          exchange = await _sendGet(
-            uri,
-            token: refreshed,
-            onReceiveProgress: onReceiveProgress,
-          );
-        } else if (allowAnonymousFallback) {
-          exchange = await _sendGet(
-            uri,
-            token: null,
-            onReceiveProgress: onReceiveProgress,
-          );
-        }
-      }
-      if (exchange.statusCode == 401 &&
-          allowAnonymousFallback &&
-          token != null &&
-          token.trim().isNotEmpty) {
-        exchange = await _sendGet(
-          uri,
-          token: null,
-          onReceiveProgress: onReceiveProgress,
-        );
-      }
-      if (exchange.statusCode < 200 || exchange.statusCode >= 300) {
-        throw _statusFailure(exchange.statusCode);
-      }
-      try {
-        return jsonDecode(utf8.decode(exchange.bytes));
-      } on FormatException {
-        throw const NoveliaGatewayException(
-          NoveliaGatewayFailureKind.invalidResponse,
-          'The service returned malformed JSON.',
-        );
-      }
-    } on NoveliaGatewayException {
-      rethrow;
-    } on TimeoutException {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.timeout,
-        'The service request timed out.',
-      );
-    } on SocketException {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.network,
-        'The service could not be reached.',
-      );
-    } on TlsException {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.network,
-        'The secure service connection failed.',
-      );
-    } on HttpException {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.network,
-        'The service request failed.',
-      );
-    }
+    final uri = NoveliaHttpClient.resolveUri(
+      baseUri,
+      relativePath,
+      query: query,
+    );
+    final response = await _http.sendGatewayRequest(
+      'GET',
+      uri,
+      maximumResponseBytes: maximumResponseBytes,
+      accessTokenProvider: accessTokenProvider,
+      allowAnonymousFallback: allowAnonymousFallback,
+      onReceiveProgress: onReceiveProgress,
+    );
+    return NoveliaJsonReader.decodeBytes(
+      response.bytes,
+      errorMessage: 'The service returned malformed JSON.',
+    );
   }
-
-  Future<({int statusCode, List<int> bytes})> _sendGet(
-    Uri uri, {
-    String? token,
-    void Function(int bytesReceived, int? totalBytes)? onReceiveProgress,
-  }) async {
-    if (!isAllowedNoveliaRequestUri(uri)) {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.invalidResponse,
-        'The service host is not allowed.',
-      );
-    }
-    final deadline = DateTime.now().add(requestTimeout);
-    Duration remaining() {
-      final left = deadline.difference(DateTime.now());
-      if (left <= Duration.zero) {
-        throw TimeoutException('The service request timed out.');
-      }
-      return left;
-    }
-
-    HttpClientRequest? request;
-    try {
-      request = await _client.getUrl(uri).timeout(remaining());
-      pinNoveliaHttpRequest(request);
-      request.headers.set(HttpHeaders.acceptHeader, ContentType.json.mimeType);
-      if (token != null && token.trim().isNotEmpty) {
-        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      }
-      final response = await request.close().timeout(remaining());
-      final contentLength = int.tryParse(
-        response.headers.value(HttpHeaders.contentLengthHeader) ?? '',
-      );
-      final totalBytes = contentLength != null && contentLength >= 0
-          ? contentLength
-          : null;
-      if (totalBytes != null && totalBytes > maximumResponseBytes) {
-        await response.drain<void>();
-        throw const NoveliaGatewayException(
-          NoveliaGatewayFailureKind.invalidResponse,
-          'The service response exceeded the configured size limit.',
-        );
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in response.timeout(remaining())) {
-        if (builder.length + chunk.length > maximumResponseBytes) {
-          throw const NoveliaGatewayException(
-            NoveliaGatewayFailureKind.invalidResponse,
-            'The service response exceeded the configured size limit.',
-          );
-        }
-        builder.add(chunk);
-        onReceiveProgress?.call(builder.length, totalBytes);
-      }
-      return (statusCode: response.statusCode, bytes: builder.takeBytes());
-    } on TimeoutException {
-      request?.abort();
-      rethrow;
-    }
-  }
-
-  static NoveliaGatewayException _statusFailure(int statusCode) {
-    return switch (statusCode) {
-      401 => const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.authenticationRequired,
-        'This service operation requires a Reader Account.',
-        statusCode: 401,
-      ),
-      403 => const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.forbidden,
-        'The service refused this operation.',
-        statusCode: 403,
-      ),
-      404 => const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.notFound,
-        'The requested content was not found.',
-        statusCode: 404,
-      ),
-      >= 500 => NoveliaGatewayException(
-        NoveliaGatewayFailureKind.server,
-        'The service returned a server error.',
-        statusCode: statusCode,
-      ),
-      _ => NoveliaGatewayException(
-        NoveliaGatewayFailureKind.invalidResponse,
-        'The service returned an unexpected status.',
-        statusCode: statusCode,
-      ),
-    };
-  }
-
-  static String _segment(String value) => Uri.encodeComponent(value);
 }

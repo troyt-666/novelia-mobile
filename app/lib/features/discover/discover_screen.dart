@@ -2,9 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../../core/model/reader_models.dart';
 import 'catalog_card.dart';
 import 'catalog_models.dart';
+import 'discover_widgets.dart';
 import 'rankings_screen.dart';
 
 enum DiscoverScreenMode { combined, discovery, search }
@@ -487,13 +487,13 @@ class _DiscoverScreenState extends State<DiscoverScreen>
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
             sliver: SliverToBoxAdapter(
-              child: _CatalogAvailabilityNotice(
+              child: CatalogAvailabilityNotice(
                 availability: widget.catalogAvailability,
               ),
             ),
           ),
         if (continuedNovel case final continued?) ...[
-          _SectionHeader(title: '继续阅读'),
+          const DiscoverSectionHeader(title: '继续阅读'),
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             sliver: SliverToBoxAdapter(
@@ -515,7 +515,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         ],
         if (widget.mode == DiscoverScreenMode.combined &&
             mostClicked.isNotEmpty) ...[
-          _SectionHeader(title: '最多点击'),
+          const DiscoverSectionHeader(title: '最多点击'),
           SliverToBoxAdapter(
             child: SizedBox(
               height: mostClickedShelfHeight,
@@ -543,7 +543,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
         ],
         if (widget.mode == DiscoverScreenMode.combined &&
             recentlyUpdated.isNotEmpty) ...[
-          _SectionHeader(title: '最近更新'),
+          const DiscoverSectionHeader(title: '最近更新'),
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             sliver: SliverList.separated(
@@ -589,7 +589,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
           if (discoveryNovels.isEmpty)
             const SliverFillRemaining(
               hasScrollBody: false,
-              child: _EmptyDiscovery(),
+              child: EmptyDiscoveryNotice(),
             )
           else
             SliverPadding(
@@ -615,7 +615,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
               sliver: SliverToBoxAdapter(
-                child: _CatalogPageFooter(
+                child: CatalogPageFooter(
                   loading: _discoveryLoadingMore,
                   failed: _discoveryLoadMoreFailed,
                   onRetry: _requestDiscoveryLoadMore,
@@ -624,7 +624,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
             ),
         ],
         if (showSearch)
-          _SectionHeader(
+          DiscoverSectionHeader(
             title: widget.mode == DiscoverScreenMode.search ? '搜索条件' : '全部小说',
             topPadding: widget.mode == DiscoverScreenMode.search ? 18 : 30,
           ),
@@ -632,140 +632,40 @@ class _DiscoverScreenState extends State<DiscoverScreen>
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             sliver: SliverToBoxAdapter(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SearchBar(
-                    key: const ValueKey('discover-search-field'),
-                    controller: _searchController,
-                    hintText: '搜索中日文书名或作者',
-                    elevation: const WidgetStatePropertyAll(0),
-                    backgroundColor: WidgetStatePropertyAll(
-                      Theme.of(context).colorScheme.surfaceContainerLow,
-                    ),
-                    side: WidgetStatePropertyAll(
-                      BorderSide(
-                        color: Theme.of(context).colorScheme.outlineVariant,
-                      ),
-                    ),
-                    shape: WidgetStatePropertyAll(
-                      RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    constraints: const BoxConstraints.tightFor(height: 48),
-                    padding: const WidgetStatePropertyAll(
-                      EdgeInsets.symmetric(horizontal: 14),
-                    ),
-                    leading: const Icon(Icons.search),
-                    trailing: [
-                      if (_query.isNotEmpty)
-                        IconButton(
-                          key: const ValueKey('clear-discover-search'),
-                          tooltip: '清除搜索',
-                          onPressed: () {
-                            _searchController.clear();
-                            _setQuery('', commit: true);
-                          },
-                          icon: const Icon(Icons.close),
-                        ),
-                    ],
-                    onChanged: _setQuery,
-                    onSubmitted: (value) => _setQuery(value, commit: true),
-                  ),
-                  if (widget.recentSearches.isNotEmpty && _query.isEmpty) ...[
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        for (final query in widget.recentSearches.take(4))
-                          InputChip(
-                            key: ValueKey('recent-search-$query'),
-                            avatar: const Icon(Icons.history, size: 16),
-                            label: Text(query),
-                            onPressed: () {
-                              _searchController.text = query;
-                              _setQuery(query, commit: true);
-                            },
-                          ),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      OutlinedButton.icon(
-                        key: const ValueKey('discover-filters-button'),
-                        onPressed: () =>
-                            setState(() => _showFilters = !_showFilters),
-                        icon: const Icon(Icons.tune),
-                        label: Text(_showFilters ? '收起筛选' : '筛选'),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<CatalogSort>(
-                          key: const ValueKey('catalog-sort-dropdown'),
-                          initialValue: _sort,
-                          decoration: const InputDecoration(
-                            labelText: '排序',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                          items: [
-                            for (final sort in CatalogSort.values)
-                              DropdownMenuItem(
-                                value: sort,
-                                child: Text(sort.label),
-                              ),
-                          ],
-                          onChanged: (value) {
-                            if (value != null) _selectSort(value);
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 180),
-                    alignment: Alignment.topCenter,
-                    child: _showFilters
-                        ? Padding(
-                            padding: const EdgeInsets.only(top: 14),
-                            child: _CatalogFilters(
-                              selectedSources: _sources,
-                              selectedState: _publicationState,
-                              selectedContentLevel: _contentLevel,
-                              selectedTranslationSource: _translationSource,
-                              exactTag: _exactTag,
-                              onSourceToggled: _toggleSource,
-                              onStateSelected: _selectPublicationState,
-                              onContentLevelSelected: _selectContentLevel,
-                              onTranslationSelected: _selectTranslationSource,
-                              onClear: _clearFilters,
-                            ),
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    _resultCountLabel(novels.length),
-                    key: const ValueKey('catalog-result-count'),
-                    style: Theme.of(context).textTheme.labelLarge,
-                  ),
-                ],
+              child: DiscoverSearchControls(
+                searchController: _searchController,
+                query: _query,
+                recentSearches: widget.recentSearches,
+                showFilters: _showFilters,
+                sort: _sort,
+                selectedSources: _sources,
+                selectedState: _publicationState,
+                selectedContentLevel: _contentLevel,
+                selectedTranslationSource: _translationSource,
+                exactTag: _exactTag,
+                resultCountLabel: _resultCountLabel(novels.length),
+                onQueryChanged: _setQuery,
+                onQuerySubmitted: (value) => _setQuery(value, commit: true),
+                onToggleFilters: () =>
+                    setState(() => _showFilters = !_showFilters),
+                onSortSelected: _selectSort,
+                onSourceToggled: _toggleSource,
+                onStateSelected: _selectPublicationState,
+                onContentLevelSelected: _selectContentLevel,
+                onTranslationSelected: _selectTranslationSource,
+                onClearFilters: _clearFilters,
               ),
             ),
           ),
         if (showSearch && widget.catalogLoading)
           const SliverFillRemaining(
             hasScrollBody: false,
-            child: _CatalogLoading(),
+            child: CatalogLoadingNotice(),
           )
         else if (showSearch && novels.isEmpty)
           const SliverFillRemaining(
             hasScrollBody: false,
-            child: _EmptyCatalog(),
+            child: EmptyCatalogNotice(),
           )
         else if (showSearch)
           SliverPadding(
@@ -799,7 +699,7 @@ class _DiscoverScreenState extends State<DiscoverScreen>
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
             sliver: SliverToBoxAdapter(
-              child: _CatalogPageFooter(
+              child: CatalogPageFooter(
                 loading: widget.catalogLoadingMore,
                 failed: widget.catalogLoadMoreFailed,
                 onRetry: _requestLoadMore,
@@ -841,362 +741,6 @@ class _DiscoverScreenState extends State<DiscoverScreen>
           else
             const SizedBox.shrink(),
         ],
-      ),
-    );
-  }
-}
-
-class _CatalogPageFooter extends StatelessWidget {
-  const _CatalogPageFooter({
-    required this.loading,
-    required this.failed,
-    required this.onRetry,
-  });
-
-  final bool loading;
-  final bool failed;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    if (loading) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(12),
-          child: CircularProgressIndicator(
-            key: ValueKey('catalog-load-more-progress'),
-          ),
-        ),
-      );
-    }
-    return Center(
-      child: OutlinedButton.icon(
-        key: ValueKey(failed ? 'retry-catalog-page' : 'load-next-catalog-page'),
-        onPressed: onRetry,
-        icon: Icon(failed ? Icons.refresh : Icons.expand_more),
-        label: Text(failed ? '加载失败，重试' : '加载更多'),
-      ),
-    );
-  }
-}
-
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.title, this.topPadding = 22});
-
-  final String title;
-  final double topPadding;
-
-  @override
-  Widget build(BuildContext context) {
-    return SliverPadding(
-      padding: EdgeInsets.fromLTRB(20, topPadding, 20, 10),
-      sliver: SliverToBoxAdapter(
-        child: Text(
-          title,
-          style: Theme.of(
-            context,
-          ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
-        ),
-      ),
-    );
-  }
-}
-
-class _CatalogFilterOption {
-  const _CatalogFilterOption(this.value, this.label);
-
-  final String value;
-  final String label;
-}
-
-const _officialSourceOptions = <_CatalogFilterOption>[
-  _CatalogFilterOption('Kakuyomu', 'Kakuyomu'),
-  _CatalogFilterOption('Syosetu', '成为小说家吧'),
-  _CatalogFilterOption('Novelup', 'Novelup'),
-  _CatalogFilterOption('Hameln', 'Hameln'),
-  _CatalogFilterOption('Pixiv', 'Pixiv'),
-  _CatalogFilterOption('Alphapolis', 'Alphapolis'),
-];
-
-class _CatalogFilters extends StatelessWidget {
-  const _CatalogFilters({
-    required this.selectedSources,
-    required this.selectedState,
-    required this.selectedContentLevel,
-    required this.selectedTranslationSource,
-    required this.onSourceToggled,
-    required this.onStateSelected,
-    required this.onContentLevelSelected,
-    required this.onTranslationSelected,
-    required this.onClear,
-    this.exactTag,
-  });
-
-  final Set<String> selectedSources;
-  final NovelPublicationState? selectedState;
-  final CatalogContentLevel selectedContentLevel;
-  final String? selectedTranslationSource;
-  final String? exactTag;
-  final void Function(String source, bool selected) onSourceToggled;
-  final ValueChanged<NovelPublicationState?> onStateSelected;
-  final ValueChanged<CatalogContentLevel> onContentLevelSelected;
-  final ValueChanged<String?> onTranslationSelected;
-  final VoidCallback onClear;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _FilterLabel(label: '来源'),
-            Wrap(
-              spacing: 7,
-              children: [
-                for (final source in _officialSourceOptions)
-                  FilterChip(
-                    key: ValueKey('filter-source-${source.value}'),
-                    label: Text(source.label),
-                    selected: selectedSources.contains(source.value),
-                    onSelected: (selected) =>
-                        onSourceToggled(source.value, selected),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            _FilterLabel(label: '类型'),
-            Wrap(
-              spacing: 7,
-              children: [
-                ChoiceChip(
-                  label: const Text('全部'),
-                  selected: selectedState == null,
-                  onSelected: (_) => onStateSelected(null),
-                ),
-                for (final state in const [
-                  NovelPublicationState.ongoing,
-                  NovelPublicationState.completed,
-                  NovelPublicationState.shortStory,
-                ])
-                  ChoiceChip(
-                    key: ValueKey('filter-state-${state.name}'),
-                    label: Text(state.label),
-                    selected: selectedState == state,
-                    onSelected: (selected) =>
-                        onStateSelected(selected ? state : null),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            _FilterLabel(label: '分级'),
-            Wrap(
-              spacing: 7,
-              children: [
-                for (final level in CatalogContentLevel.values)
-                  ChoiceChip(
-                    key: ValueKey('filter-level-${level.name}'),
-                    label: Text(level.label),
-                    selected: selectedContentLevel == level,
-                    onSelected: (_) => onContentLevelSelected(level),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            _FilterLabel(label: '翻译'),
-            Wrap(
-              spacing: 7,
-              children: [
-                ChoiceChip(
-                  label: const Text('全部'),
-                  selected: selectedTranslationSource == null,
-                  onSelected: (_) => onTranslationSelected(null),
-                ),
-                for (final source in TranslationSource.values)
-                  ChoiceChip(
-                    key: ValueKey('filter-translation-${source.label}'),
-                    label: Text(source.label),
-                    selected: selectedTranslationSource == source.label,
-                    onSelected: (selected) =>
-                        onTranslationSelected(selected ? source.label : null),
-                  ),
-              ],
-            ),
-            if (exactTag != null) ...[
-              const SizedBox(height: 8),
-              Text('精确标签：$exactTag'),
-            ],
-            const SizedBox(height: 6),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                key: const ValueKey('clear-catalog-filters'),
-                onPressed: onClear,
-                icon: const Icon(Icons.restart_alt),
-                label: const Text('重置筛选'),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _FilterLabel extends StatelessWidget {
-  const _FilterLabel({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Text(label, style: Theme.of(context).textTheme.labelLarge),
-    );
-  }
-}
-
-class _EmptyCatalog extends StatelessWidget {
-  const _EmptyCatalog();
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.search_off,
-              size: 48,
-              color: Theme.of(context).colorScheme.outline,
-            ),
-            const SizedBox(height: 12),
-            Text('没有匹配的小说', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 6),
-            const Text('请尝试其他关键词或减少筛选条件。'),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CatalogLoading extends StatelessWidget {
-  const _CatalogLoading();
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Semantics(
-        liveRegion: true,
-        label: '正在搜索小说',
-        child: const Column(
-          key: ValueKey('catalog-search-loading'),
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CircularProgressIndicator(),
-            SizedBox(height: 14),
-            Text('正在搜索小说…'),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _EmptyDiscovery extends StatelessWidget {
-  const _EmptyDiscovery();
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.menu_book_outlined,
-              size: 48,
-              color: Theme.of(context).colorScheme.outline,
-            ),
-            const SizedBox(height: 12),
-            Text('暂无可展示的小说', style: Theme.of(context).textTheme.titleMedium),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CatalogAvailabilityNotice extends StatelessWidget {
-  const _CatalogAvailabilityNotice({required this.availability});
-
-  final CatalogAvailability availability;
-
-  @override
-  Widget build(BuildContext context) {
-    final (icon, title, body) = switch (availability) {
-      CatalogAvailability.authenticationRequired => (
-        Icons.lock_outline,
-        '实时目录需要登录',
-        '当前显示已保存的内容；小说详情、章节与评论仍可匿名读取。',
-      ),
-      CatalogAvailability.offline => (
-        Icons.cloud_off_outlined,
-        '当前处于离线状态',
-        '显示已保存的发现内容，连网后将重新验证。',
-      ),
-      CatalogAvailability.available => throw StateError(
-        'Available catalogs do not need an availability notice.',
-      ),
-    };
-    final colors = Theme.of(context).colorScheme;
-    return Semantics(
-      liveRegion: true,
-      child: Container(
-        key: const ValueKey('catalog-availability-notice'),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: colors.tertiaryContainer,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, color: colors.onTertiaryContainer),
-            const SizedBox(width: 11),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                      color: colors.onTertiaryContainer,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    body,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: colors.onTertiaryContainer,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

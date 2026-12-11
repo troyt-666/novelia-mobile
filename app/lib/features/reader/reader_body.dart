@@ -491,18 +491,11 @@ class ReaderHorizontalBlockFragmentView extends StatelessWidget {
           gap,
         );
     final isDialogue = item.block.kind == AlignedBlockKind.dialogue;
-    final semanticLabel = [
-      if (bookmarked && fragment.intraBlockOffset == 0) '已加入书签',
-      if (fragment.chinese != null) '中文：${fragment.chinese}',
-      if (fragment.japanese != null) '日文：${fragment.japanese}',
-    ].join('\n');
     return Center(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: settings.readingWidth),
         child: Semantics(
           container: true,
-          excludeSemantics: true,
-          label: semanticLabel,
           child: Stack(
             children: [
               Padding(
@@ -533,10 +526,13 @@ class ReaderHorizontalBlockFragmentView extends StatelessWidget {
                 Positioned(
                   top: 8,
                   right: (settings.pageMargin * 0.25).clamp(4.0, 12.0),
-                  child: Icon(
-                    Icons.bookmark_rounded,
-                    size: 16,
-                    color: Theme.of(context).colorScheme.primary,
+                  child: Semantics(
+                    label: '已加入书签',
+                    child: Icon(
+                      Icons.bookmark_rounded,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
                   ),
                 ),
             ],
@@ -609,11 +605,6 @@ class _AlignedBlockViewState extends State<ReaderAlignedBlockView> {
         translation == null ||
         widget.settings.readingMode == ReadingMode.chineseJapanese;
     final isDialogue = widget.item.block.kind == AlignedBlockKind.dialogue;
-    final semanticLabel = [
-      if (widget.bookmarked) '已加入书签',
-      if (translation != null) '中文：$translation',
-      if (showJapanese) '日文：${widget.item.block.japanese}',
-    ].join('\n');
     final bodyWeight = widget.settings.bodyBold
         ? FontWeight.w600
         : FontWeight.w400;
@@ -673,8 +664,6 @@ class _AlignedBlockViewState extends State<ReaderAlignedBlockView> {
         constraints: BoxConstraints(maxWidth: widget.settings.readingWidth),
         child: Semantics(
           container: true,
-          excludeSemantics: true,
-          label: semanticLabel,
           child: Stack(
             children: [
               Padding(
@@ -714,10 +703,13 @@ class _AlignedBlockViewState extends State<ReaderAlignedBlockView> {
                   ),
                   top: 8,
                   right: (widget.settings.pageMargin * 0.25).clamp(4.0, 12.0),
-                  child: Icon(
-                    Icons.bookmark_rounded,
-                    size: 16,
-                    color: Theme.of(context).colorScheme.primary,
+                  child: Semantics(
+                    label: '已加入书签',
+                    child: Icon(
+                      Icons.bookmark_rounded,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
                   ),
                 ),
             ],

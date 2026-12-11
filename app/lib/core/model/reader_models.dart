@@ -349,6 +349,7 @@ class ReaderChapterDataSource {
     required this.loadAround,
     required this.loadAdjacent,
     this.onTranslationSourceChanged,
+    this.onDispose,
   }) : catalog = List.unmodifiable(catalog) {
     final ids = <String>{};
     for (final chapter in this.catalog) {
@@ -366,6 +367,7 @@ class ReaderChapterDataSource {
   final ReaderLoadAround loadAround;
   final ReaderLoadAdjacent loadAdjacent;
   final ValueChanged<TranslationSource>? onTranslationSourceChanged;
+  final VoidCallback? onDispose;
   final List<ValueChanged<NovelChapter>> _chapterUpdateListeners = [];
 
   void addChapterUpdateListener(ValueChanged<NovelChapter> listener) {
@@ -382,6 +384,10 @@ class ReaderChapterDataSource {
     )) {
       listener(chapter);
     }
+  }
+
+  void dispose() {
+    onDispose?.call();
   }
 }
 

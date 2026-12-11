@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import '../../core/account/account_models.dart';
 import 'novelia_auth_gateway.dart';
-import 'novelia_request_policy.dart';
+import 'novelia_http_client.dart';
 
 class HttpNoveliaAuthGateway implements NoveliaAuthGateway {
   HttpNoveliaAuthGateway({
@@ -15,19 +14,16 @@ class HttpNoveliaAuthGateway implements NoveliaAuthGateway {
     this.requestTimeout = const Duration(seconds: 15),
     this.maximumResponseBytes = 64 * 1024,
   }) : baseUri = baseUri ?? Uri.parse('https://auth.novelia.cc/api/v1/'),
-       _client = client ?? HttpClient(),
-       _ownsClient = client == null {
-    if (_ownsClient) {
-      _client.connectionTimeout = requestTimeout;
-    }
-  }
+       _http = NoveliaHttpClient(
+         client: client,
+         requestTimeout: requestTimeout,
+       );
 
   final Uri baseUri;
   final String appId;
   final Duration requestTimeout;
   final int maximumResponseBytes;
-  final HttpClient _client;
-  final bool _ownsClient;
+  final NoveliaHttpClient _http;
 
   @override
   Future<StoredAccountSession> login({
@@ -58,7 +54,7 @@ class HttpNoveliaAuthGateway implements NoveliaAuthGateway {
         diagnosticCode: 'login_missing_refresh_cookie',
       );
     }
-    final bodyToken = utf8.decode(response.body, allowMalformed: true).trim();
+    final bodyToken = utf8.decode(response.bytes, allowMalformed: true).trim();
     if (bodyToken.isNotEmpty) {
       try {
         decodeNoveliaAccessToken(bodyToken);
@@ -85,11 +81,11 @@ class HttpNoveliaAuthGateway implements NoveliaAuthGateway {
       cookieHeader: cookieHeader,
       operation: _AuthOperation.refresh,
     );
-    final accessToken = utf8.decode(response.body).trim();
+    final accessToken = utf8.decode(response.bytes).trim();
     try {
       decodeNoveliaAccessToken(accessToken);
     } on FormatException {
-      throw NoveliaAuthException(
+      throw const NoveliaAuthException(
         NoveliaAuthFailureKind.invalidResponse,
         'Refresh returned an invalid access token.',
         diagnosticCode: 'refresh_invalid_access_token',
@@ -119,11 +115,9 @@ class HttpNoveliaAuthGateway implements NoveliaAuthGateway {
     );
   }
 
-  void close() {
-    if (_ownsClient) _client.close(force: true);
-  }
+  void close() => _http.close();
 
-  Future<_AuthResponse> _post(
+  Future<NoveliaHttpResponse> _post(
     String relativePath, {
     Map<String, Object?>? json,
     Map<String, String>? query,
@@ -131,74 +125,40 @@ class HttpNoveliaAuthGateway implements NoveliaAuthGateway {
     String? accessToken,
     required _AuthOperation operation,
   }) async {
-    final resolved = baseUri.resolve(relativePath);
-    final uri = query == null
-        ? resolved
-        : resolved.replace(queryParameters: query);
-    HttpClientRequest? request;
+    final uri = NoveliaHttpClient.resolveUri(
+      baseUri,
+      relativePath,
+      query: query,
+    );
     try {
-      if (!isAllowedNoveliaRequestUri(uri)) {
-        throw const NoveliaAuthException(
-          NoveliaAuthFailureKind.invalidResponse,
-          'The authentication host is not allowed.',
-        );
-      }
-      final deadline = DateTime.now().add(requestTimeout);
-      Duration remaining() {
-        final left = deadline.difference(DateTime.now());
-        if (left <= Duration.zero) {
-          throw TimeoutException('Authentication request timed out.');
-        }
-        return left;
-      }
-
-      request = await _client.postUrl(uri).timeout(remaining());
-      pinNoveliaHttpRequest(request);
-      request.headers.set(HttpHeaders.acceptHeader, 'text/plain, */*');
-      if (cookieHeader != null && cookieHeader.trim().isNotEmpty) {
-        request.headers.set(HttpHeaders.cookieHeader, cookieHeader);
-      }
-      if (accessToken != null && accessToken.trim().isNotEmpty) {
-        request.headers.set(
-          HttpHeaders.authorizationHeader,
-          'Bearer $accessToken',
-        );
-      }
-      if (json != null) {
-        // Novelia's auth service rejects the otherwise-valid
-        // `application/json; charset=utf-8` emitted by ContentType.json.
-        request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-        request.add(utf8.encode(jsonEncode(json)));
-      }
-      final response = await request.close().timeout(remaining());
-      if (response.contentLength > maximumResponseBytes) {
-        await response.drain<void>();
-        throw const NoveliaAuthException(
-          NoveliaAuthFailureKind.invalidResponse,
-          'Authentication response exceeded the configured size limit.',
-          diagnosticCode: 'response_too_large',
-        );
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in response.timeout(remaining())) {
-        if (builder.length + chunk.length > maximumResponseBytes) {
-          throw const NoveliaAuthException(
-            NoveliaAuthFailureKind.invalidResponse,
-            'Authentication response exceeded the configured size limit.',
-            diagnosticCode: 'response_too_large',
-          );
-        }
-        builder.add(chunk);
-      }
-      final responseCookies = List<Cookie>.unmodifiable(response.cookies);
+      final response = await _http.send(
+        'POST',
+        uri,
+        maximumResponseBytes: maximumResponseBytes,
+        accept: 'text/plain, */*',
+        cookieHeader: cookieHeader,
+        bearerToken: accessToken,
+        jsonBody: json,
+        collectCookies: true,
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw _statusFailure(response.statusCode, operation);
       }
-      return _AuthResponse(body: builder.takeBytes(), cookies: responseCookies);
+      return response;
     } on NoveliaAuthException {
       rethrow;
+    } on NoveliaHttpHostNotAllowedException {
+      throw const NoveliaAuthException(
+        NoveliaAuthFailureKind.invalidResponse,
+        'The authentication host is not allowed.',
+      );
+    } on NoveliaHttpSizeLimitException {
+      throw const NoveliaAuthException(
+        NoveliaAuthFailureKind.invalidResponse,
+        'Authentication response exceeded the configured size limit.',
+        diagnosticCode: 'response_too_large',
+      );
     } on TimeoutException {
-      request?.abort();
       throw const NoveliaAuthException(
         NoveliaAuthFailureKind.timeout,
         'Authentication request timed out.',
@@ -285,10 +245,3 @@ class HttpNoveliaAuthGateway implements NoveliaAuthGateway {
 }
 
 enum _AuthOperation { login, refresh, logout }
-
-class _AuthResponse {
-  const _AuthResponse({required this.body, required this.cookies});
-
-  final List<int> body;
-  final List<Cookie> cookies;
-}

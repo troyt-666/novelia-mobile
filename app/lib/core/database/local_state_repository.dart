@@ -83,32 +83,3 @@ class LocalAppSettings {
   final int cacheLimitBytes;
   final DateTime updatedAt;
 }
-
-abstract interface class LocalStateRepository {
-  void saveReadingProgress(LocalReadingProgress progress);
-
-  LocalReadingProgress? readingProgressFor(String novelId);
-
-  List<LocalReadingProgress> listReadingProgress();
-
-  void saveBookmark(LocalBookmark bookmark);
-
-  List<LocalBookmark> listBookmarks({String? novelId});
-
-  void removeBookmark(String id);
-
-  void saveLastRoute(LastRouteState state);
-
-  LastRouteState? lastRoute();
-
-  /// Replaces the local, device-only catalog query history in display order.
-  ///
-  /// Implementations keep at most eight trimmed, non-empty, unique queries.
-  void saveRecentSearches(List<String> queries);
-
-  List<String> recentSearches();
-
-  void saveAppSettings(LocalAppSettings settings);
-
-  LocalAppSettings? appSettings();
-}

@@ -55,9 +55,9 @@ safe_tag="${RELEASE_TAG//\//-}"
 android_name="JFZ-Reader-${safe_tag}-android.apk"
 ios_name="JFZ-Reader-${safe_tag}-ios-unsigned.ipa"
 macos_name="JFZ-Reader-${safe_tag}-macos.dmg"
-android_url="${release_asset_base}/${android_name}"
-ios_url="${release_asset_base}/${ios_name}"
-macos_url="${release_asset_base}/${macos_name}"
+android_url="${ANDROID_DOWNLOAD_URL:-${release_asset_base}/${android_name}}"
+ios_url="${IOS_DOWNLOAD_URL:-${release_asset_base}/${ios_name}}"
+macos_url="${MACOS_DOWNLOAD_URL:-${release_asset_base}/${macos_name}}"
 
 file_size() {
   wc -c < "$1" | tr -d '[:space:]'

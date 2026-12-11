@@ -1,13 +1,11 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import '../../core/account/account_sync_models.dart';
 import 'http_novelia_gateway.dart';
 import 'novelia_account_gateway.dart';
 import 'novelia_gateway.dart';
-import 'novelia_request_policy.dart';
+import 'novelia_http_client.dart';
 
 class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
   HttpNoveliaAccountGateway({
@@ -18,33 +16,25 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
     this.maximumResponseBytes = 2 * 1024 * 1024,
     this.codec = const NoveliaJsonCodec(),
   }) : baseUri = baseUri ?? Uri.parse('https://n.novelia.cc/api/'),
-       _client = client ?? HttpClient(),
-       _ownsClient = client == null {
-    if (_ownsClient) {
-      _client.connectionTimeout = requestTimeout;
-    }
-  }
+       _http = NoveliaHttpClient(
+         client: client,
+         requestTimeout: requestTimeout,
+       );
 
   final AccountAccessTokenProvider accessTokenProvider;
   final Uri baseUri;
   final Duration requestTimeout;
   final int maximumResponseBytes;
   final NoveliaJsonCodec codec;
-  final HttpClient _client;
-  final bool _ownsClient;
+  final NoveliaHttpClient _http;
 
   @override
   Future<List<RemoteFavoriteFolder>> listFavoriteFolders() async {
     final response = await _request('GET', 'user/favored');
-    Object? decoded;
-    try {
-      decoded = jsonDecode(utf8.decode(response.body));
-    } on Object {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.invalidResponse,
-        'Favorite folders were malformed.',
-      );
-    }
+    final decoded = NoveliaJsonReader.decodeBytes(
+      response.bytes,
+      errorMessage: 'Favorite folders were malformed.',
+    );
     if (decoded is! Map || decoded['favoredWeb'] is! List) {
       throw const NoveliaGatewayException(
         NoveliaGatewayFailureKind.invalidResponse,
@@ -120,7 +110,10 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
             },
     );
     return codec.decodeNovelPage(
-      _decodeJson(response.body, 'Favorites page'),
+      NoveliaJsonReader.decodeBytes(
+        response.bytes,
+        errorMessage: 'Favorites page was malformed.',
+      ),
       assumedFavoriteFolderId: folderId,
     );
   }
@@ -137,7 +130,10 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
       query: {'page': '$page', 'pageSize': '$pageSize'},
     );
     return codec.decodeNovelPage(
-      _decodeJson(response.body, 'Reading History page'),
+      NoveliaJsonReader.decodeBytes(
+        response.bytes,
+        errorMessage: 'Reading History page was malformed.',
+      ),
     );
   }
 
@@ -151,7 +147,7 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
       json: {'title': normalized},
       retryAfterRefresh: false,
     );
-    final id = utf8.decode(response.body).trim();
+    final id = utf8.decode(response.bytes).trim();
     if (id.isEmpty) {
       throw const NoveliaGatewayException(
         NoveliaGatewayFailureKind.invalidResponse,
@@ -198,139 +194,33 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
     );
   }
 
-  void close() {
-    if (_ownsClient) _client.close(force: true);
-  }
+  void close() => _http.close();
 
-  Future<_AccountResponse> _request(
+  Future<NoveliaHttpResponse> _request(
     String method,
     String relativePath, {
     Map<String, Object?>? json,
     String? textBody,
     Map<String, String>? query,
     bool retryAfterRefresh = true,
-  }) async {
-    final token = await accessTokenProvider(forceRefresh: false);
-    if (token == null || token.isEmpty) {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.authenticationRequired,
-        'A Reader Account is required.',
-      );
-    }
-    var response = await _send(
-      method,
+  }) {
+    final uri = NoveliaHttpClient.resolveUri(
+      baseUri,
       relativePath,
-      token: token,
-      json: json,
-      textBody: textBody,
       query: query,
     );
-    if (response.statusCode == 401 && retryAfterRefresh) {
-      final refreshed = await accessTokenProvider(forceRefresh: true);
-      if (refreshed != null && refreshed.isNotEmpty) {
-        response = await _send(
-          method,
-          relativePath,
-          token: refreshed,
-          json: json,
-          textBody: textBody,
-          query: query,
-        );
-      }
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw _statusFailure(response.statusCode);
-    }
-    return response;
-  }
-
-  Future<_AccountResponse> _send(
-    String method,
-    String relativePath, {
-    required String token,
-    Map<String, Object?>? json,
-    String? textBody,
-    Map<String, String>? query,
-  }) async {
-    HttpClientRequest? request;
-    try {
-      final resolved = baseUri.resolve(relativePath);
-      final uri = query == null
-          ? resolved
-          : resolved.replace(queryParameters: query);
-      if (!isAllowedNoveliaRequestUri(uri)) {
-        throw const NoveliaGatewayException(
-          NoveliaGatewayFailureKind.invalidResponse,
-          'The service host is not allowed.',
-        );
-      }
-      final deadline = DateTime.now().add(requestTimeout);
-      Duration remaining() {
-        final left = deadline.difference(DateTime.now());
-        if (left <= Duration.zero) {
-          throw TimeoutException('The account request timed out.');
-        }
-        return left;
-      }
-
-      request = await _client.openUrl(method, uri).timeout(remaining());
-      pinNoveliaHttpRequest(request);
-      request.headers.set(HttpHeaders.acceptHeader, ContentType.json.mimeType);
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      if (json != null) {
-        request.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-        request.add(utf8.encode(jsonEncode(json)));
-      } else if (textBody != null) {
-        // The public client sends Reading History chapter IDs as an untyped
-        // body. Match it exactly instead of inventing a media type.
-        request.add(utf8.encode(textBody));
-      }
-      final response = await request.close().timeout(remaining());
-      if (response.contentLength > maximumResponseBytes) {
-        await response.drain<void>();
-        throw const NoveliaGatewayException(
-          NoveliaGatewayFailureKind.invalidResponse,
-          'Account response exceeded the configured size limit.',
-        );
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in response.timeout(remaining())) {
-        if (builder.length + chunk.length > maximumResponseBytes) {
-          throw const NoveliaGatewayException(
-            NoveliaGatewayFailureKind.invalidResponse,
-            'Account response exceeded the configured size limit.',
-          );
-        }
-        builder.add(chunk);
-      }
-      return _AccountResponse(
-        statusCode: response.statusCode,
-        body: builder.takeBytes(),
-      );
-    } on NoveliaGatewayException {
-      rethrow;
-    } on TimeoutException {
-      request?.abort();
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.timeout,
-        'The account request timed out.',
-      );
-    } on SocketException {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.network,
-        'The account service could not be reached.',
-      );
-    } on TlsException {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.network,
-        'The secure account connection failed.',
-      );
-    } on HttpException {
-      throw const NoveliaGatewayException(
-        NoveliaGatewayFailureKind.network,
-        'The account request failed.',
-      );
-    }
+    return _http.sendGatewayRequest(
+      method,
+      uri,
+      maximumResponseBytes: maximumResponseBytes,
+      accessTokenProvider: accessTokenProvider,
+      requireAuth: true,
+      retryAfterRefresh: retryAfterRefresh,
+      jsonBody: json,
+      textBody: textBody,
+      serviceName: 'account service',
+      statusFailureBuilder: _statusFailure,
+    );
   }
 
   static NoveliaGatewayException _statusFailure(int statusCode) {
@@ -363,21 +253,8 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
     };
   }
 
-  static String _segment(String value) {
-    if (value.trim().isEmpty) throw ArgumentError.value(value, 'identifier');
-    return Uri.encodeComponent(value);
-  }
-
-  static Object? _decodeJson(List<int> body, String label) {
-    try {
-      return jsonDecode(utf8.decode(body));
-    } on Object {
-      throw NoveliaGatewayException(
-        NoveliaGatewayFailureKind.invalidResponse,
-        '$label was malformed.',
-      );
-    }
-  }
+  static String _segment(String value) =>
+      NoveliaHttpClient.encodeSegment(value, requireNonEmpty: true);
 
   static void _validatePage(int page, int pageSize) {
     if (page < 0) throw ArgumentError.value(page, 'page');
@@ -385,11 +262,4 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
       throw ArgumentError.value(pageSize, 'pageSize');
     }
   }
-}
-
-class _AccountResponse {
-  const _AccountResponse({required this.statusCode, required this.body});
-
-  final int statusCode;
-  final List<int> body;
 }

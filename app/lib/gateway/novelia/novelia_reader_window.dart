@@ -150,6 +150,15 @@ class _NoveliaReaderWindowSession {
   final Set<String> _unavailable = <String>{};
   int _prefetchGeneration = 0;
   int _translationGeneration = 0;
+  bool _disposed = false;
+
+  void _dispose() {
+    _disposed = true;
+    _prefetchGeneration++;
+    _translationGeneration++;
+    _loaded.clear();
+    _refreshing.clear();
+  }
 
   NovelChapter? _remember(NovelChapter? chapter) {
     if (chapter == null) return null;
@@ -167,10 +176,11 @@ class _NoveliaReaderWindowSession {
     loadAround: loadAround,
     loadAdjacent: loadAdjacent,
     onTranslationSourceChanged: _selectTranslationSource,
+    onDispose: _dispose,
   );
 
   void _selectTranslationSource(TranslationSource source) {
-    if (source == translationSource) return;
+    if (_disposed || source == translationSource) return;
     translationSource = source;
     final generation = ++_translationGeneration;
     _prefetchGeneration++;
@@ -379,6 +389,7 @@ class _NoveliaReaderWindowSession {
   }
 
   void _scheduleForwardPrefetch(int anchorIndex) {
+    if (_disposed) return;
     final generation = ++_prefetchGeneration;
     final endExclusive = (anchorIndex + 1 + _forwardPrefetchChapterCount).clamp(
       0,
@@ -389,7 +400,7 @@ class _NoveliaReaderWindowSession {
     unawaited(
       Future<void>(() async {
         for (var index = anchorIndex + 1; index < endExclusive; index++) {
-          if (generation != _prefetchGeneration) return;
+          if (_disposed || generation != _prefetchGeneration) return;
           try {
             // Fetch sequentially so ordinary reading gets a useful horizon
             // without producing a burst of chapter requests. An adjacent
@@ -456,7 +467,7 @@ class _NoveliaReaderWindowSession {
 
   void _scheduleRefresh(NovelChapter metadata) {
     // Protected snapshots are refreshed only by their download coordinator.
-    if (_downloaded.contains(metadata.id)) return;
+    if (_disposed || _downloaded.contains(metadata.id)) return;
     final source = translationSource;
     final generation = _translationGeneration;
     if (!_refreshing.add((metadata.id, generation))) return;
@@ -468,7 +479,7 @@ class _NoveliaReaderWindowSession {
             chapterId: metadata.id,
             cacheTranslationSource: source,
           );
-          if (generation != _translationGeneration) return;
+          if (_disposed || generation != _translationGeneration) return;
           final refreshed = response.data;
           if (refreshed != null && refreshed.id == metadata.id) {
             final previous = _loaded[metadata.id];
