@@ -373,3 +373,30 @@ Ed25519 更新签名通过仓库内固定公钥验证。
 | `JFZ-Reader-v1.0.0+25-android.apk` | 66,131,268 | `c608a49893e5f821a59cba680878ec33ade01f2022c1bab2e357c36fb56dbe0b` |
 | `JFZ-Reader-v1.0.0+25-ios-unsigned.ipa` | 10,475,028 | `68ba271c468b71dec0040153268591087d4f91ffe2e259641ffab403439ec2bc` |
 | `JFZ-Reader-v1.0.0+25-macos.dmg` | 28,302,845 | `2b07c3dd5eb3e53bf9661b41fcc8e215ea50cfd07c2f52bdfc7a2220a27e681d` |
+
+## 2026-12-10 · 第 26 版全仓审计修复、架构重构与四端云端发布
+
+`1.0.0（26）` 的应用源码标签为 `v1.0.0+26`，发布提交为 `38bac1f`（审计修复提交 `a9406a3`，架构重构提交 `cce593c`，新增鸿蒙云端发布流程提交 `de5501c`）。本版修复文库 EPUB WebView 清洗/CSP/ZIP 炸弹与根重建 GitHub 更新请求风暴、适配上游登录直接返回 JWT 及 404 错误映射与论坛评论 `authorBlocked`/匿名回退、收口 iPhone Duo 阅读器布局与多项 SQLite/分页性能瓶颈，并将 HTTP 传输层、SQLite 仓储、应用入口、阅读器与发现页拆解为模块化结构。
+
+发布前本地通过 **462 项 Flutter 回归**、`flutter analyze`、**10 项旧书单迁移工具测试**及 **10 项 AppTest 发布工具测试**；云端 `CI`（[#48686761783](https://github.com/troyt-666/novelia-mobile/actions/runs/48686761783)）全部通过。本轮未在手机真机执行更新安装或采集鸿蒙真机帧率。
+
+首次通过 GitHub Actions `macos-15`（Apple Silicon）云端完成鸿蒙发布构建与签名：工具链使用私有仓库 `troyt-666/harmonyos-toolchain` 托管的官方 `Command Line Tools 26.0.0.821 (mac-arm64)`（校验固定 SHA-256）与固定版本的 `CPF-Flutter/flutter_flutter`（`3.44.9+ohos-0.0.1-canary1`，提交 `39285df7`）。
+
+2026-12-11 04:52 UTC，云端任务 [#48714787035](https://github.com/troyt-666/novelia-mobile/actions/runs/48714787035) 完成第 26 版 AppTest 提交，AGC 已接受提交。测试版本 ID 为 `2102963162918687360`，软件包 ID 为 `2102962748932532992`。沿用原有“内部测试”群组（1 人），软件包加密开启，未创建公开邀请链接或额外发送通知；测试期限为 2026-12-11 00:00:00 UTC 至 2027-03-10 23:59:59 UTC。当前回读 `releaseState` 为 `7`、`reviewState` 为 `1`，等待华为后台预审与生效，尚未验证手机端实际更新安装。
+
+签名 APP `JFZ-Reader-1.0.0-26-AppTest.app` 为 13,616,092 字节，SHA-256：
+`cf1add47f371f95326c894eb76b244ce88c3d984481d0740e57e79b3ea0cb0df`。
+包名、构建号、release 模式、发布签名和 AppTest Profile 校验通过。
+
+从同次未签名 APP 提取的 `JFZ-Reader-v1.0.0+26-harmony-unsigned.hap` 为 28,704,260 字节，SHA-256：
+`2250a7cb038ef0c3879c71cdbcdbb77ac0f2a2f79cf698b6a31a085b6a5bfe9d`。
+签名工具确认不含 HAP 签名块，并已由同一流程附加上传至 [第 26 版 GitHub Release](https://github.com/troyt-666/novelia-mobile/releases/tag/v1.0.0%2B26)。
+
+Android、iOS 与 macOS 主产物由 [发布流程 #48686762023](https://github.com/troyt-666/novelia-mobile/actions/runs/48686762023) 构建上传并部署 GitHub Pages 更新源；已回读公开 `latest.json`、`appcast.xml` 与 `altstore-source.json`，全部为 **1.0.0（26）**，下载地址（含 `%2B` 编码）、大小和 SHA-256 与 Release 附件一致。
+
+| 安装包 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `JFZ-Reader-v1.0.0+26-android.apk` | 66,491,804 | `d96a8abe3586cf4ca3a76f44795550804bc461ad014aedcad29aa78830b374a7` |
+| `JFZ-Reader-v1.0.0+26-ios-unsigned.ipa` | 10,657,666 | `d6b0a571dd96162a99403fd43a79dbc942e54ef430f5c6ef44a0a6f5e4e3f41b` |
+| `JFZ-Reader-v1.0.0+26-macos.dmg` | 28,379,641 | `a647573cbc4c49706a2c83d33fb35f07fed252440bd6f97e1d7024eaa12b40a7` |
+| `JFZ-Reader-v1.0.0+26-harmony-unsigned.hap` | 28,704,260 | `2250a7cb038ef0c3879c71cdbcdbb77ac0f2a2f79cf698b6a31a085b6a5bfe9d` |
