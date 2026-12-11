@@ -134,7 +134,7 @@ class NoveliaShell extends StatefulWidget {
   downloadReaderLaunchLoader;
   final NovelOriginalRequested? onOpenOriginalRequested;
   final NovelOriginalRequested? onOpenNoveliaRequested;
-  final VoidCallback? onLoginRequested;
+  final FutureOr<void> Function()? onLoginRequested;
   final AccountSessionSnapshot accountSession;
   final AccountLogin? onAccountLogin;
   final Future<void> Function()? onAccountLogout;
@@ -279,7 +279,7 @@ class _NoveliaShellState extends State<NoveliaShell> {
       return false;
     }
     if (widget.accountSession.hasStoredAccount) {
-      widget.onLoginRequested?.call();
+      await widget.onLoginRequested?.call();
       if (!mounted) return false;
       if (widget.accountSession.isSignedIn) return true;
       _showMessage('账号服务暂不可用，请到设置中重试或退出后重新登录');
@@ -875,7 +875,7 @@ class _NoveliaShellState extends State<NoveliaShell> {
 
     final slot = window?.sideSlot;
     if (slot != null) {
-      final insets = window!.readingInsets(MediaQuery.of(context));
+      final insets = window!.controlInsets(MediaQuery.of(context));
       const destinations = [
         ('发现', Icons.explore_outlined, Icons.explore),
         ('搜索', Icons.manage_search, Icons.search),

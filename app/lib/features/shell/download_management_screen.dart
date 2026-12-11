@@ -56,18 +56,39 @@ class _DownloadManagementScreenState extends State<DownloadManagementScreen> {
   bool _routeVisible = false;
   int _actionGeneration = 0;
 
+  bool get _hasActiveDownloads => _downloads.any(
+    (download) =>
+        download.enabled &&
+        (download.chapters.isEmpty ||
+            download.chapters.any(
+              (chapter) =>
+                  chapter.taskState == DownloadTaskState.queued ||
+                  chapter.taskState == DownloadTaskState.fetching ||
+                  chapter.taskState == DownloadTaskState.validating ||
+                  chapter.taskState == DownloadTaskState.storing,
+            )),
+  );
+
+  void _syncRefreshTimer() {
+    final shouldPoll =
+        widget.snapshotLoader != null && _routeVisible && _hasActiveDownloads;
+    if (shouldPoll) {
+      _refreshTimer ??= Timer.periodic(
+        widget.refreshInterval,
+        (_) => unawaited(_refreshDownloads()),
+      );
+    } else {
+      _refreshTimer?.cancel();
+      _refreshTimer = null;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     unawaited(_refreshWenku());
     _downloads = List.of(widget.downloads);
     _downloadSignature = _signature(_downloads);
-    if (widget.snapshotLoader != null) {
-      _refreshTimer = Timer.periodic(
-        widget.refreshInterval,
-        (_) => unawaited(_refreshDownloads()),
-      );
-    }
   }
 
   @override
@@ -76,6 +97,7 @@ class _DownloadManagementScreenState extends State<DownloadManagementScreen> {
     final visible = ModalRoute.of(context)?.isCurrent ?? true;
     if (_routeVisible == visible) return;
     _routeVisible = visible;
+    _syncRefreshTimer();
     if (visible) unawaited(_refreshDownloads());
   }
 
@@ -85,6 +107,7 @@ class _DownloadManagementScreenState extends State<DownloadManagementScreen> {
     if (widget.snapshotLoader == null) {
       _replaceDownloads(widget.downloads);
     }
+    _syncRefreshTimer();
   }
 
   @override
@@ -130,7 +153,10 @@ class _DownloadManagementScreenState extends State<DownloadManagementScreen> {
 
   void _replaceDownloads(List<LibraryProtectedDownload> latest) {
     final signature = _signature(latest);
-    if (signature == _downloadSignature) return;
+    if (signature == _downloadSignature) {
+      _syncRefreshTimer();
+      return;
+    }
     setState(() {
       _downloads = List.of(latest);
       _downloadSignature = signature;
@@ -138,6 +164,7 @@ class _DownloadManagementScreenState extends State<DownloadManagementScreen> {
         (key) => !_downloads.any((download) => download.groupKey == key),
       );
     });
+    _syncRefreshTimer();
   }
 
   static String _signature(Iterable<LibraryProtectedDownload> downloads) {
@@ -182,6 +209,7 @@ class _DownloadManagementScreenState extends State<DownloadManagementScreen> {
         }
         _downloadSignature = _signature(_downloads);
       });
+      _syncRefreshTimer();
     } on Object {
       if (!mounted) return;
       ScaffoldMessenger.of(context)

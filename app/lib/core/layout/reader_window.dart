@@ -36,18 +36,26 @@ class ReaderWindow extends InheritedWidget {
         : 28;
   }
 
-  /// Both hidden and visible controls use the same book bounds.
+  /// Browsing controls and settings panels stay clear of the entire toolbar.
+  EdgeInsets controlInsets(MediaQueryData media) {
+    final slot = sideSlot;
+    final onLeft = slot != null && slot.center.dx < media.size.width / 2;
+    return EdgeInsets.only(
+      left: onLeft
+          ? math.max(media.padding.left, slot.right)
+          : media.padding.left,
+      right: slot != null && !onLeft
+          ? math.max(media.padding.right, media.size.width - slot.left)
+          : media.padding.right,
+    );
+  }
+
+  /// The book and its touch surface extend underneath the floating tools.
   EdgeInsets readingInsets(MediaQueryData media, {bool centerOnFold = false}) {
     final slot = sideSlot;
-    var left = media.padding.left;
-    var right = media.padding.right;
-    if (slot != null) {
-      if (slot.center.dx < media.size.width / 2) {
-        left = math.max(left, slot.right);
-      } else {
-        right = math.max(right, media.size.width - slot.left);
-      }
-    }
+    final onLeft = slot != null && slot.center.dx < media.size.width / 2;
+    var left = onLeft ? 0.0 : media.padding.left;
+    var right = slot != null && !onLeft ? 0.0 : media.padding.right;
     final crease = fold;
     if (centerOnFold && crease != null && crease.height > crease.width) {
       final half = math.min(
@@ -159,11 +167,13 @@ class _ReaderWindowHostState extends State<ReaderWindowHost> {
       hasFold = _geometry['hasFold'] == true;
       edge = _geometry['edge'] as String? ?? '';
       for (final entry in _geometry['regions'] as List? ?? const []) {
-        final values = (entry as List)
-            .skip(1)
+        if (entry is! List || entry.length < 5) continue;
+        final coords = entry.skip(1).take(4).toList(growable: false);
+        if (!coords.every((value) => value is num && value.isFinite)) continue;
+        final values = coords
             .cast<num>()
             .map((n) => n.toDouble())
-            .toList();
+            .toList(growable: false);
         final rect = Rect.fromLTRB(values[0], values[1], values[2], values[3]);
         regions.add(rect);
         if (entry[0] == true) fold = rect;
@@ -219,9 +229,9 @@ class ReaderSideTools extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final capacity = slot.height ~/ 48;
+    final capacity = math.max(0, slot.height ~/ 48);
     final count = overflow.isNotEmpty || actions.length > capacity
-        ? math.min(actions.length, capacity - 1)
+        ? math.min(actions.length, math.max(0, capacity - 1))
         : actions.length;
     final hidden = [...actions.skip(count), ...overflow];
     return Positioned.fromRect(
@@ -283,7 +293,8 @@ Future<double?> showReaderProgress(
   int? divisions,
   required String Function(double) label,
 }) {
-  var draft = value;
+  final safeMax = maximum > 0 ? maximum : 1.0;
+  var draft = value.clamp(0.0, safeMax).toDouble();
   return showModalBottomSheet<double>(
     context: context,
     useSafeArea: true,
@@ -300,7 +311,7 @@ Future<double?> showReaderProgress(
               Text(label(draft)),
               if (maximum > 0)
                 Slider(
-                  value: draft,
+                  value: draft.clamp(0.0, maximum).toDouble(),
                   max: maximum,
                   divisions: divisions,
                   semanticFormatterCallback: label,

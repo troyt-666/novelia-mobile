@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:sqlite3/sqlite3.dart';
 import 'package:crypto/crypto.dart';
@@ -88,8 +90,8 @@ final class SqliteOfflineRepository
 
   bool get passesIntegrityCheck {
     _checkOpen();
-    final row = _database.select('PRAGMA integrity_check;').single;
-    return row.values.single == 'ok';
+    final rows = _database.select('PRAGMA integrity_check;');
+    return rows.length == 1 && rows.single.values.single == 'ok';
   }
 
   void close() {
@@ -190,12 +192,12 @@ final class SqliteOfflineRepository
     return _transaction(() {
       final intent = _requireIntent(intentId);
       final created = <DownloadTask>[];
-      final existingIds = {
+      final existingStates = <String, String>{
         for (final row in _database.select(
-          'SELECT id FROM download_tasks WHERE intent_id = ?;',
+          'SELECT id, state FROM download_tasks WHERE intent_id = ?;',
           [intentId],
         ))
-          row['id'] as String,
+          row['id'] as String: row['state'] as String,
       };
       for (final chapterId in intent.targetChapterIds(knownChapterIds)) {
         final taskId = _taskId(
@@ -203,7 +205,17 @@ final class SqliteOfflineRepository
           chapterId: chapterId,
           sourceName: intent.translationSource.name,
         );
-        if (!existingIds.add(taskId)) continue;
+        final existingState = existingStates[taskId];
+        if (existingState != null &&
+            existingState != DownloadTaskState.removed.name) {
+          continue;
+        }
+        existingStates[taskId] = DownloadTaskState.queued.name;
+        if (existingState == DownloadTaskState.removed.name) {
+          _database.execute('DELETE FROM download_tasks WHERE id = ?;', [
+            taskId,
+          ]);
+        }
         final task = DownloadTask.queued(
           id: taskId,
           intentId: intent.id,
@@ -504,17 +516,14 @@ final class SqliteOfflineRepository
         ).single['bytes'],
       );
       if (cacheBytes <= maxBytes) return const <OfflineChapterCopy>[];
-      final candidates =
-          listCopies(kind: OfflineCopyKind.cacheCopy)
-              .where((copy) => !protectedChapters.contains(copy.chapter))
-              .toList()
-            ..sort((a, b) {
-              final readOrder = a.lastReadAt.compareTo(b.lastReadAt);
-              if (readOrder != 0) return readOrder;
-              final storedOrder = a.storedAt.compareTo(b.storedAt);
-              if (storedOrder != 0) return storedOrder;
-              return a.id.compareTo(b.id);
-            });
+      final candidates = _database
+          .select(
+            'SELECT * FROM offline_chapter_copies WHERE copy_kind = ? '
+            'ORDER BY last_read_at_us, stored_at_us, id;',
+            [OfflineCopyKind.cacheCopy.name],
+          )
+          .map(_copyFromRow)
+          .where((copy) => !protectedChapters.contains(copy.chapter));
 
       final evicted = <OfflineChapterCopy>[];
       for (final copy in candidates) {
@@ -535,7 +544,97 @@ final class SqliteOfflineRepository
   @override
   OfflineStorageSummary storageSummary() {
     _checkOpen();
-    return OfflineStorageSummary.fromCopies(listCopies());
+    final rows = _database.select(
+      'SELECT novel_id, copy_kind, '
+      'COALESCE(SUM(original_bytes + COALESCE(translation_bytes, 0)), 0) AS bytes, '
+      'COUNT(DISTINCT chapter_id) AS chapter_count '
+      'FROM offline_chapter_copies '
+      'GROUP BY novel_id, copy_kind '
+      'ORDER BY novel_id;',
+    );
+    if (rows.isEmpty) {
+      return const OfflineStorageSummary(
+        cacheBytes: 0,
+        offlineDownloadBytes: 0,
+        cacheChapterCount: 0,
+        offlineDownloadChapterCount: 0,
+        perNovel: [],
+      );
+    }
+    final sourceRows = _database.select(
+      'SELECT DISTINCT novel_id, translation_source '
+      'FROM offline_chapter_copies;',
+    );
+    final sourcesByNovel = <String, Set<TranslationSource>>{};
+    for (final row in sourceRows) {
+      final novelId = _string(row['novel_id']);
+      (sourcesByNovel[novelId] ??= <TranslationSource>{}).add(
+        _enumValue(
+          TranslationSource.values,
+          row['translation_source'],
+          'translation_source',
+        ),
+      );
+    }
+    final statsByNovel = <String, ({int cacheBytes, int downloadBytes, int cacheChapters, int downloadChapters})>{};
+    for (final row in rows) {
+      final novelId = _string(row['novel_id']);
+      final kind = _enumValue(
+        OfflineCopyKind.values,
+        row['copy_kind'],
+        'copy_kind',
+      );
+      final bytes = _int(row['bytes']);
+      final count = _int(row['chapter_count']);
+      final prev = statsByNovel[novelId] ??
+          (cacheBytes: 0, downloadBytes: 0, cacheChapters: 0, downloadChapters: 0);
+      statsByNovel[novelId] = switch (kind) {
+        OfflineCopyKind.cacheCopy => (
+          cacheBytes: prev.cacheBytes + bytes,
+          downloadBytes: prev.downloadBytes,
+          cacheChapters: count,
+          downloadChapters: prev.downloadChapters,
+        ),
+        OfflineCopyKind.offlineDownload => (
+          cacheBytes: prev.cacheBytes,
+          downloadBytes: prev.downloadBytes + bytes,
+          cacheChapters: prev.cacheChapters,
+          downloadChapters: count,
+        ),
+      };
+    }
+    final sortedIds = statsByNovel.keys.toList()..sort();
+    var totalCacheBytes = 0;
+    var totalDownloadBytes = 0;
+    var totalCacheChapters = 0;
+    var totalDownloadChapters = 0;
+    final perNovel = <NovelStorageSummary>[];
+    for (final novelId in sortedIds) {
+      final stat = statsByNovel[novelId]!;
+      totalCacheBytes += stat.cacheBytes;
+      totalDownloadBytes += stat.downloadBytes;
+      totalCacheChapters += stat.cacheChapters;
+      totalDownloadChapters += stat.downloadChapters;
+      perNovel.add(
+        NovelStorageSummary(
+          novelId: novelId,
+          cacheBytes: stat.cacheBytes,
+          offlineDownloadBytes: stat.downloadBytes,
+          cacheChapterCount: stat.cacheChapters,
+          offlineDownloadChapterCount: stat.downloadChapters,
+          translationSources: Set.unmodifiable(
+            sourcesByNovel[novelId] ?? const <TranslationSource>{},
+          ),
+        ),
+      );
+    }
+    return OfflineStorageSummary(
+      cacheBytes: totalCacheBytes,
+      offlineDownloadBytes: totalDownloadBytes,
+      cacheChapterCount: totalCacheChapters,
+      offlineDownloadChapterCount: totalDownloadChapters,
+      perNovel: List.unmodifiable(perNovel),
+    );
   }
 
   @override
@@ -543,18 +642,33 @@ final class SqliteOfflineRepository
     _checkOpen();
     final ids = novelIds?.toSet().toList();
     if (ids != null && ids.isEmpty) return const [];
-    final where = ids == null
-        ? ''
-        : 'WHERE id IN (${List.filled(ids.length, '?').join(',')}) ';
-    return List.unmodifiable(
-      _database
-          .select(
-            'SELECT * FROM cached_novels $where'
-            'ORDER BY fetched_at_us DESC, id;',
-            ids ?? const [],
-          )
-          .map(_outlineFromRow),
-    );
+    if (ids == null) {
+      return List.unmodifiable(
+        _database
+            .select(
+              'SELECT * FROM cached_novels ORDER BY fetched_at_us DESC, id;',
+            )
+            .map(_outlineFromRow),
+      );
+    }
+    final collected = <CachedNovelOutline>[];
+    for (var start = 0; start < ids.length; start += 400) {
+      final chunk = ids.sublist(start, math.min(start + 400, ids.length));
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      collected.addAll(
+        _database
+            .select(
+              'SELECT * FROM cached_novels WHERE id IN ($placeholders);',
+              chunk,
+            )
+            .map(_outlineFromRow),
+      );
+    }
+    collected.sort((a, b) {
+      final timeOrder = b.fetchedAt.compareTo(a.fetchedAt);
+      return timeOrder != 0 ? timeOrder : a.id.compareTo(b.id);
+    });
+    return List.unmodifiable(collected);
   }
 
   CachedNovelOutline? cachedNovelOutline(String novelId) {
@@ -706,33 +820,32 @@ final class SqliteOfflineRepository
       'ORDER BY section_order;',
       [novelId],
     );
-    final sections = <CachedTocSection>[];
-    for (final sectionRow in sectionRows) {
-      final sectionId = _string(sectionRow['section_id']);
-      final chapters = _database
-          .select(
-            'SELECT * FROM cached_toc_chapters '
-            'WHERE novel_id = ? AND section_id = ? ORDER BY chapter_order;',
-            [novelId, sectionId],
-          )
-          .map(
-            (chapterRow) => CachedTocChapter(
-              id: _string(chapterRow['chapter_id']),
-              index: _int(chapterRow['chapter_index']),
-              chineseTitle: _string(chapterRow['chinese_title']),
-              japaneseTitle: _string(chapterRow['japanese_title']),
-              publishedAt: _nullableDateTime(chapterRow['published_at_us']),
-            ),
-          )
-          .toList();
-      sections.add(
-        CachedTocSection(
-          id: sectionId,
-          title: _string(sectionRow['title']),
-          chapters: chapters,
+    final chaptersBySection = <String, List<CachedTocChapter>>{};
+    for (final chapterRow in _database.select(
+      'SELECT * FROM cached_toc_chapters '
+      'WHERE novel_id = ? ORDER BY chapter_order;',
+      [novelId],
+    )) {
+      final sectionId = _string(chapterRow['section_id']);
+      (chaptersBySection[sectionId] ??= <CachedTocChapter>[]).add(
+        CachedTocChapter(
+          id: _string(chapterRow['chapter_id']),
+          index: _int(chapterRow['chapter_index']),
+          chineseTitle: _string(chapterRow['chinese_title']),
+          japaneseTitle: _string(chapterRow['japanese_title']),
+          publishedAt: _nullableDateTime(chapterRow['published_at_us']),
         ),
       );
     }
+    final sections = <CachedTocSection>[
+      for (final sectionRow in sectionRows)
+        CachedTocSection(
+          id: _string(sectionRow['section_id']),
+          title: _string(sectionRow['title']),
+          chapters:
+              chaptersBySection[_string(sectionRow['section_id'])] ?? const [],
+        ),
+    ];
     // A remote TOC can remove a chapter after it was downloaded. Keep a local
     // entry from the retained payload header, without decoding text or images.
     final retained = <CachedTocChapter>[];
@@ -792,30 +905,27 @@ final class SqliteOfflineRepository
   int chapterBlockCount(String novelId, String chapterId) {
     _checkOpen();
     final rows = _database.select(
-      'SELECT japanese_blocks_json FROM cached_chapter_payloads '
+      'SELECT json_array_length(japanese_blocks_json) AS block_count '
+      'FROM cached_chapter_payloads '
       'WHERE novel_id = ? AND chapter_id = ? '
       'ORDER BY fetched_at_us DESC, payload_id DESC LIMIT 1;',
       [novelId, chapterId],
     );
-    return rows.isEmpty
-        ? 0
-        : _decodeStringList(
-            rows.single['japanese_blocks_json'],
-            'japanese_blocks_json',
-          ).length;
+    if (rows.isEmpty) return 0;
+    final count = rows.single['block_count'];
+    return count is int ? count : 0;
   }
 
   bool hasReadableChapterPayload(String payloadId) {
     _checkOpen();
     final rows = _database.select(
-      'SELECT japanese_blocks_json FROM cached_chapter_payloads WHERE payload_id = ?;',
+      'SELECT json_array_length(japanese_blocks_json) AS block_count '
+      'FROM cached_chapter_payloads WHERE payload_id = ?;',
       [payloadId],
     );
-    return rows.isNotEmpty &&
-        _decodeStringList(
-          rows.single['japanese_blocks_json'],
-          'japanese_blocks_json',
-        ).isNotEmpty;
+    if (rows.isEmpty) return false;
+    final count = rows.single['block_count'];
+    return count is int && count > 0;
   }
 
   @override
@@ -2112,7 +2222,11 @@ final class SqliteOfflineRepository
       _database.execute('COMMIT;');
       return result;
     } catch (_) {
-      _database.execute('ROLLBACK;');
+      try {
+        _database.execute('ROLLBACK;');
+      } on Object {
+        // Ignore if SQLite already auto-rolled back; preserve the root error.
+      }
       rethrow;
     }
   }

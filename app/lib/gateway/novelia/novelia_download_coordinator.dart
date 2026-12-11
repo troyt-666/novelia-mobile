@@ -271,10 +271,13 @@ class AsyncNoveliaDownloadCoordinator implements NoveliaDownloadCoordinator {
             refreshedAt: current.storedAt,
           ),
         );
+      } on NoveliaGatewayException catch (failure) {
+        // Abort the repair pass only when the image host itself is unreachable;
+        // a single 404/corrupt image must not permanently starve later chapters.
+        if (_isAvailabilityFailure(failure)) return;
+        continue;
       } on Object {
-        // Retain the readable text and missing-image marker for the next retry.
-        // Avoid retrying every chapter against an unavailable image host.
-        return;
+        continue;
       }
     }
   }
@@ -514,6 +517,18 @@ class AsyncNoveliaDownloadCoordinator implements NoveliaDownloadCoordinator {
       if (current == null) return;
       _saveFailure(current, _downloadFailure(failure));
       return;
+    } on Object {
+      final current = _reloadTask(taskId, DownloadTaskState.fetching);
+      if (current == null) return;
+      _saveFailure(
+        current,
+        const DownloadFailure(
+          kind: DownloadFailureKind.unknown,
+          message: 'An unexpected error occurred while fetching the chapter.',
+          retryable: true,
+        ),
+      );
+      return;
     }
 
     task = _reloadTask(taskId, DownloadTaskState.fetching);
@@ -548,9 +563,30 @@ class AsyncNoveliaDownloadCoordinator implements NoveliaDownloadCoordinator {
         ),
       );
       return;
+    } on Object {
+      _saveFailure(
+        task,
+        const DownloadFailure(
+          kind: DownloadFailureKind.validation,
+          message: 'The fetched chapter could not be normalized for storage.',
+          retryable: false,
+        ),
+      );
+      return;
     }
 
-    final selected = payload.translationFor(task.translationSource)!;
+    final selected = payload.translationFor(task.translationSource);
+    if (selected == null) {
+      _saveFailure(
+        task,
+        const DownloadFailure(
+          kind: DownloadFailureKind.validation,
+          message: 'The selected translation source was missing from the chapter.',
+          retryable: false,
+        ),
+      );
+      return;
+    }
 
     if (selected.availability == TranslationAvailability.invalid) {
       _saveFailure(
@@ -595,12 +631,12 @@ class AsyncNoveliaDownloadCoordinator implements NoveliaDownloadCoordinator {
     task = task.beginStoring(clock());
     if (!_trySaveTask(task)) return;
     final storedAt = clock();
-    final copy = cacheAdapter.downloadedCopy(
-      payload,
-      task: task,
-      storedAt: storedAt,
-    );
     try {
+      final copy = cacheAdapter.downloadedCopy(
+        payload,
+        task: task,
+        storedAt: storedAt,
+      );
       contentRepository.commitDownloadedChapter(
         taskId: task.id,
         payload: payload,

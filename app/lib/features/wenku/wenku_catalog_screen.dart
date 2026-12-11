@@ -24,6 +24,7 @@ class WenkuCatalogScreen extends StatefulWidget {
 
 class _WenkuCatalogScreenState extends State<WenkuCatalogScreen> {
   final _searchController = TextEditingController();
+  var _submittedSearch = '';
   var _items = const <WenkuNovelSummary>[];
   var _level = WenkuCatalogLevel.all;
   var _loading = true;
@@ -55,10 +56,12 @@ class _WenkuCatalogScreenState extends State<WenkuCatalogScreen> {
       _loadMoreFailure = null;
     });
     try {
+      final submittedSearch = search ?? _searchController.text.trim();
+      _submittedSearch = submittedSearch;
       final page = await widget.gateway.listNovels(
         WenkuCatalogQuery(
           page: 0,
-          search: search ?? _searchController.text.trim(),
+          search: submittedSearch,
           level: _level,
         ),
       );
@@ -97,7 +100,7 @@ class _WenkuCatalogScreenState extends State<WenkuCatalogScreen> {
       final page = await widget.gateway.listNovels(
         WenkuCatalogQuery(
           page: targetPage,
-          search: _searchController.text.trim(),
+          search: _submittedSearch,
           level: _level,
         ),
       );

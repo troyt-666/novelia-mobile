@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../../core/account/account_sync_models.dart';
 import 'http_novelia_gateway.dart';
@@ -18,7 +19,11 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
     this.codec = const NoveliaJsonCodec(),
   }) : baseUri = baseUri ?? Uri.parse('https://n.novelia.cc/api/'),
        _client = client ?? HttpClient(),
-       _ownsClient = client == null;
+       _ownsClient = client == null {
+    if (_ownsClient) {
+      _client.connectionTimeout = requestTimeout;
+    }
+  }
 
   final AccountAccessTokenProvider accessTokenProvider;
   final Uri baseUri;
@@ -247,6 +252,7 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
     String? textBody,
     Map<String, String>? query,
   }) async {
+    HttpClientRequest? request;
     try {
       final resolved = baseUri.resolve(relativePath);
       final uri = query == null
@@ -258,9 +264,16 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
           'The service host is not allowed.',
         );
       }
-      final request = await _client
-          .openUrl(method, uri)
-          .timeout(requestTimeout);
+      final deadline = DateTime.now().add(requestTimeout);
+      Duration remaining() {
+        final left = deadline.difference(DateTime.now());
+        if (left <= Duration.zero) {
+          throw TimeoutException('The account request timed out.');
+        }
+        return left;
+      }
+
+      request = await _client.openUrl(method, uri).timeout(remaining());
       pinNoveliaHttpRequest(request);
       request.headers.set(HttpHeaders.acceptHeader, ContentType.json.mimeType);
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
@@ -272,21 +285,32 @@ class HttpNoveliaAccountGateway implements NoveliaAccountGateway {
         // body. Match it exactly instead of inventing a media type.
         request.add(utf8.encode(textBody));
       }
-      final response = await request.close().timeout(requestTimeout);
-      final body = <int>[];
-      await for (final chunk in response.timeout(requestTimeout)) {
-        if (body.length + chunk.length > maximumResponseBytes) {
+      final response = await request.close().timeout(remaining());
+      if (response.contentLength > maximumResponseBytes) {
+        await response.drain<void>();
+        throw const NoveliaGatewayException(
+          NoveliaGatewayFailureKind.invalidResponse,
+          'Account response exceeded the configured size limit.',
+        );
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(remaining())) {
+        if (builder.length + chunk.length > maximumResponseBytes) {
           throw const NoveliaGatewayException(
             NoveliaGatewayFailureKind.invalidResponse,
             'Account response exceeded the configured size limit.',
           );
         }
-        body.addAll(chunk);
+        builder.add(chunk);
       }
-      return _AccountResponse(statusCode: response.statusCode, body: body);
+      return _AccountResponse(
+        statusCode: response.statusCode,
+        body: builder.takeBytes(),
+      );
     } on NoveliaGatewayException {
       rethrow;
     } on TimeoutException {
+      request?.abort();
       throw const NoveliaGatewayException(
         NoveliaGatewayFailureKind.timeout,
         'The account request timed out.',

@@ -4,7 +4,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
   private var externalLinksChannel: FlutterMethodChannel?
   private var appVersionChannel: FlutterMethodChannel?
   private var accountSessionChannel: FlutterMethodChannel?
@@ -38,7 +38,10 @@ import UniformTypeIdentifiers
       guard
         let rawUrl = call.arguments as? String,
         let url = URL(string: rawUrl),
-        url.scheme == "https" || url.scheme == "http"
+        let scheme = url.scheme?.lowercased(),
+        (scheme == "https" || scheme == "http"),
+        let host = url.host,
+        !host.isEmpty
       else {
         result(
           FlutterError(
@@ -58,7 +61,10 @@ import UniformTypeIdentifiers
     let backupChannel = FlutterMethodChannel(
       name: "io.github.troyt666.jfzreader/backup_files", binaryMessenger: registrar.messenger())
     backupChannel.setMethodCallHandler { [weak self] call, result in
-      guard let self = self else { return }
+      guard let self = self else {
+        result(FlutterError(code: "UNAVAILABLE", message: "Application delegate unavailable.", details: nil))
+        return
+      }
       guard call.method == "pickBackup" || call.method == "saveBackup" else {
         result(FlutterMethodNotImplemented); return
       }
@@ -70,6 +76,9 @@ import UniformTypeIdentifiers
         result(FlutterError(code: "FILE_PICKER", message: "No active window.", details: nil)); return
       }
       while let presented = presenter.presentedViewController { presenter = presented }
+      if presenter.isBeingDismissed {
+        result(FlutterError(code: "FILE_PICKER", message: "Window is transitioning.", details: nil)); return
+      }
       let picker: UIDocumentPickerViewController
       self.exportingBackup = call.method == "saveBackup"
       if self.exportingBackup {
@@ -90,8 +99,15 @@ import UniformTypeIdentifiers
       }
       self.backupResult = result
       picker.delegate = self
+      picker.presentationController?.delegate = self
       picker.allowsMultipleSelection = false
-      presenter.present(picker, animated: true)
+      presenter.present(picker, animated: true) {
+        if picker.presentingViewController == nil && self.backupResult != nil {
+          let pending = self.backupResult
+          self.backupResult = nil
+          pending?(FlutterError(code: "FILE_PICKER", message: "Unable to present document picker.", details: nil))
+        }
+      }
     }
     backupFilesChannel = backupChannel
 
@@ -157,10 +173,43 @@ import UniformTypeIdentifiers
 
   private static let accountService = "io.github.troyt666.jfzreader.account"
 
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    let result = backupResult
+    backupResult = nil
+    result?(exportingBackup ? false : nil)
+  }
+
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
     let result = backupResult
     backupResult = nil
     result?(exportingBackup ? false : nil)
+  }
+
+  private static func streamCopyBackup(from source: URL, to destination: URL, maxBytes: Int) throws {
+    let input = try FileHandle(forReadingFrom: source)
+    defer { try? input.close() }
+    FileManager.default.createFile(atPath: destination.path, contents: nil)
+    let output = try FileHandle(forWritingTo: destination)
+    defer { try? output.close() }
+    var total = 0
+    while true {
+      let chunk: Data? = try autoreleasepool {
+        if #available(iOS 13.4, *) {
+          return try input.read(upToCount: 64 * 1024)
+        } else {
+          let data = input.readData(ofLength: 64 * 1024)
+          return data.isEmpty ? nil : data
+        }
+      }
+      guard let data = chunk, !data.isEmpty else { break }
+      total += data.count
+      guard total <= maxBytes else { throw CocoaError(.fileReadTooLarge) }
+      if #available(iOS 13.4, *) {
+        try output.write(contentsOf: data)
+      } else {
+        output.write(data)
+      }
+    }
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -178,11 +227,10 @@ import UniformTypeIdentifiers
         var readError: Error?
         NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { url in
           do {
-            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
-            guard size <= 128 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            guard data.count <= 128 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-            try data.write(to: destination, options: .atomic)
+            let maxBytes = 128 * 1024 * 1024
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= maxBytes else { throw CocoaError(.fileReadTooLarge) }
+            try Self.streamCopyBackup(from: url, to: destination, maxBytes: maxBytes)
           } catch { readError = error }
         }
         if let error = coordinationError ?? readError as NSError? { throw error }

@@ -25,10 +25,11 @@ class ReaderVolumeKeys extends StatefulWidget {
 
 class _ReaderVolumeKeysState extends State<ReaderVolumeKeys>
     with WidgetsBindingObserver {
-  static final _events = const EventChannel(
+  static const _channel = EventChannel(
     'io.github.troyt666.jfzreader/reader_volume_keys',
-  ).receiveBroadcastStream();
+  );
   StreamSubscription<dynamic>? _subscription;
+  var _isCurrentRoute = false;
 
   @override
   void initState() {
@@ -42,7 +43,7 @@ class _ReaderVolumeKeysState extends State<ReaderVolumeKeys>
         (defaultTargetPlatform != TargetPlatform.android &&
             defaultTargetPlatform.name != 'ohos') ||
         !widget.enabled ||
-        ModalRoute.of(context)?.isCurrent != true) {
+        !_isCurrentRoute) {
       return false;
     }
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -54,11 +55,16 @@ class _ReaderVolumeKeysState extends State<ReaderVolumeKeys>
 
   void _syncSubscription() {
     if (_active) {
-      _subscription ??= _events.listen((direction) {
-        if (!mounted || !_active) return;
-        if (direction == -1) widget.onPrevious();
-        if (direction == 1) widget.onNext();
-      });
+      _subscription ??= _channel.receiveBroadcastStream().listen(
+        (direction) {
+          if (!mounted || !_active) return;
+          if (direction == -1) widget.onPrevious();
+          if (direction == 1) widget.onNext();
+        },
+        onError: (Object _) {
+          // Hardware volume key interception is optional; ignore platform errors.
+        },
+      );
     } else {
       unawaited(_subscription?.cancel());
       _subscription = null;
@@ -68,6 +74,7 @@ class _ReaderVolumeKeysState extends State<ReaderVolumeKeys>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _isCurrentRoute = ModalRoute.of(context)?.isCurrent == true;
     _syncSubscription();
   }
 

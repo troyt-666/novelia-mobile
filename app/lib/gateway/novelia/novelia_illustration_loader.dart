@@ -25,6 +25,42 @@ class HttpNoveliaIllustrationLoader implements NoveliaIllustrationLoader {
   final int maximumBytes;
   final bool allowSvg;
 
+  // Reuse a pooled HttpClient so multi-image chapters share TCP/TLS sessions.
+  static HttpClient? _sharedClient;
+  static const _forbiddenSvgElements = <String>{
+    'script',
+    'foreignobject',
+    'iframe',
+    'object',
+    'embed',
+    'animate',
+    'set',
+    'animatemotion',
+    'animatetransform',
+  };
+  static const _safeRasterDataPrefixes = <String>[
+    'data:image/png',
+    'data:image/jpeg',
+    'data:image/jpg',
+    'data:image/gif',
+    'data:image/webp',
+    'data:image/avif',
+    'data:image/bmp',
+  ];
+
+  HttpClient _client() {
+    final client = _sharedClient ??= HttpClient()
+      ..idleTimeout = const Duration(seconds: 15);
+    client.connectionTimeout = timeout;
+    return client;
+  }
+
+  static bool _isAllowedSvgRef(String raw) {
+    final normalized = raw.replaceAll(RegExp(r'[\u0000-\u0020]+'), '').toLowerCase();
+    if (normalized.startsWith('#')) return true;
+    return _safeRasterDataPrefixes.any(normalized.startsWith);
+  }
+
   @override
   Future<Uint8List> load(Uri uri) async {
     if (!const ['https', 'http'].contains(uri.scheme) || uri.host.isEmpty) {
@@ -33,27 +69,46 @@ class HttpNoveliaIllustrationLoader implements NoveliaIllustrationLoader {
         'Invalid illustration URL.',
       );
     }
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = _client();
+    HttpClientRequest? request;
     try {
-      final request = await client.getUrl(uri).timeout(timeout);
+      final deadline = DateTime.now().add(timeout);
+      Duration remaining() {
+        final left = deadline.difference(DateTime.now());
+        if (left <= Duration.zero) {
+          throw TimeoutException('Illustration download timed out.');
+        }
+        return left;
+      }
+
+      request = await client.getUrl(uri).timeout(remaining());
       if (uri.host.endsWith('.pximg.net')) {
         request.headers.set(
           HttpHeaders.refererHeader,
           'https://www.pixiv.net/',
         );
       }
-      final response = await request.close().timeout(timeout);
+      final response = await request.close().timeout(remaining());
       if (response.statusCode != HttpStatus.ok) {
-        throw const NoveliaGatewayException(
-          NoveliaGatewayFailureKind.network,
+        await response.drain<void>().catchError((_) {});
+        final kind = switch (response.statusCode) {
+          404 => NoveliaGatewayFailureKind.notFound,
+          403 => NoveliaGatewayFailureKind.forbidden,
+          >= 500 => NoveliaGatewayFailureKind.server,
+          _ => NoveliaGatewayFailureKind.network,
+        };
+        throw NoveliaGatewayException(
+          kind,
           'Illustration download failed.',
+          statusCode: response.statusCode,
         );
       }
       if (response.contentLength > maximumBytes) {
+        await response.drain<void>().catchError((_) {});
         throw const FormatException('Illustration exceeds the size limit.');
       }
       final body = BytesBuilder(copy: false);
-      await for (final chunk in response.timeout(timeout)) {
+      await for (final chunk in response.timeout(remaining())) {
         if (body.length + chunk.length > maximumBytes) {
           throw const FormatException('Illustration exceeds the size limit.');
         }
@@ -66,25 +121,31 @@ class HttpNoveliaIllustrationLoader implements NoveliaIllustrationLoader {
               .trimLeft()
               .startsWith('<')) {
         final svg = XmlDocument.parse(utf8.decode(bytes));
-        if (svg.rootElement.name.local != 'svg' ||
+        final hasUnsafeNode = svg.descendants.any(
+          (node) => node is XmlCDATA || node is XmlProcessing,
+        );
+        if (svg.rootElement.name.local.toLowerCase() != 'svg' ||
+            hasUnsafeNode ||
             svg.descendants.whereType<XmlElement>().any(
               (element) =>
-                  element.name.local == 'script' ||
-                  element.attributes.any(
-                    (attribute) =>
-                        attribute.name.local.startsWith('on') ||
-                        (const ['href', 'src'].contains(attribute.name.local) &&
-                            !attribute.value.startsWith('#') &&
-                            !attribute.value.startsWith('data:')),
-                  ),
+                  _forbiddenSvgElements.contains(
+                    element.name.local.toLowerCase(),
+                  ) ||
+                  element.attributes.any((attribute) {
+                    final name = attribute.name.local.toLowerCase();
+                    if (name.startsWith('on')) return true;
+                    if (const ['href', 'src'].contains(name)) {
+                      return !_isAllowedSvgRef(attribute.value);
+                    }
+                    return false;
+                  }),
             ) ||
-            RegExp(r'''url\(\s*(['"]?)([^)'"\s]+)\1\s*\)''')
+            RegExp(
+                  r'''url\(\s*(['"]?)([^)'"\s]+)\1\s*\)''',
+                  caseSensitive: false,
+                )
                 .allMatches(svg.toXmlString())
-                .any(
-                  (match) =>
-                      !match.group(2)!.startsWith('#') &&
-                      !match.group(2)!.startsWith('data:'),
-                )) {
+                .any((match) => !_isAllowedSvgRef(match.group(2)!))) {
           throw const FormatException(
             'SVG is not a self-contained illustration.',
           );
@@ -107,17 +168,21 @@ class HttpNoveliaIllustrationLoader implements NoveliaIllustrationLoader {
     } on NoveliaGatewayException {
       rethrow;
     } on TimeoutException {
+      request?.abort();
       throw const NoveliaGatewayException(
         NoveliaGatewayFailureKind.timeout,
         'Illustration download timed out.',
+      );
+    } on FormatException {
+      throw const NoveliaGatewayException(
+        NoveliaGatewayFailureKind.invalidResponse,
+        'Illustration response was invalid or unsafe.',
       );
     } on Object {
       throw const NoveliaGatewayException(
         NoveliaGatewayFailureKind.network,
         'Illustration could not be downloaded or decoded.',
       );
-    } finally {
-      client.close(force: true);
     }
   }
 }

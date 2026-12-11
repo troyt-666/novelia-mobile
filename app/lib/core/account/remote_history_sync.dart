@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../gateway/novelia/novelia_account_gateway.dart';
+import '../../gateway/novelia/novelia_gateway.dart';
 import '../model/reader_models.dart';
 import 'account_models.dart';
 import 'account_session_controller.dart';
@@ -66,7 +67,6 @@ class RemoteHistorySync {
         ? null
         : (novel.id.substring(0, separator), novel.id.substring(separator + 1));
     if (key == null) return;
-    _lastChapterByNovel[novel.id] = position.chapterId;
     repository.queueRemoteHistory(
       RemoteHistoryOutboxEntry(
         novelId: novel.id,
@@ -76,6 +76,7 @@ class RemoteHistorySync {
         occurredAt: occurredAt,
       ),
     );
+    _lastChapterByNovel[novel.id] = position.chapterId;
     unawaited(flush());
   }
 
@@ -90,6 +91,7 @@ class RemoteHistorySync {
     _flushing = true;
     try {
       while (!_disposed && sessionController?.snapshot.isSignedIn == true) {
+        final owner = sessionController?.snapshot.profile?.username;
         final entries = repository.listRemoteHistoryOutbox();
         if (entries.isEmpty) break;
         final entry = entries.first;
@@ -99,8 +101,30 @@ class RemoteHistorySync {
             novelId: entry.serviceNovelId,
             chapterId: entry.chapterId,
           );
-          if (_disposed) return;
+          if (_disposed ||
+              sessionController?.snapshot.profile?.username != owner) {
+            return;
+          }
           repository.removeRemoteHistoryIfUnchanged(entry);
+        } on NoveliaGatewayException catch (failure) {
+          if (_disposed ||
+              sessionController?.snapshot.profile?.username != owner) {
+            return;
+          }
+          final permanent =
+              failure.kind == NoveliaGatewayFailureKind.notFound ||
+              failure.kind == NoveliaGatewayFailureKind.forbidden ||
+              (failure.kind == NoveliaGatewayFailureKind.invalidResponse &&
+                  failure.statusCode != null &&
+                  failure.statusCode! >= 400 &&
+                  failure.statusCode! < 500);
+          if (permanent) {
+            // Drop permanently rejected entries so one deleted novel/chapter
+            // cannot stall history sync for every subsequent novel.
+            repository.removeRemoteHistoryIfUnchanged(entry);
+            continue;
+          }
+          break;
         } on Object {
           break;
         }

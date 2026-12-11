@@ -56,12 +56,17 @@ class MainActivity : FlutterActivity() {
             }
             val rawUrl = call.arguments as? String
             val uri = rawUrl?.let(Uri::parse)
-            if (uri == null || (uri.scheme != "https" && uri.scheme != "http")) {
+            if (uri == null ||
+                (uri.scheme != "https" && uri.scheme != "http") ||
+                uri.host.isNullOrBlank()
+            ) {
                 result.error("INVALID_URL", "Only HTTP(S) links are allowed.", null)
                 return@setMethodCallHandler
             }
             try {
-                startActivity(Intent(Intent.ACTION_VIEW, uri))
+                startActivity(
+                    Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE),
+                )
                 result.success(true)
             } catch (_: ActivityNotFoundException) {
                 result.success(false)
@@ -99,17 +104,25 @@ class MainActivity : FlutterActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                     !packageManager.canRequestPackageInstalls()
                 ) {
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:$packageName"),
-                        ),
-                    )
-                    result.error(
-                        "INSTALL_PERMISSION_REQUIRED",
-                        "Allow JFZ Reader to install unknown apps, then try again.",
-                        null,
-                    )
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName"),
+                            ),
+                        )
+                        result.error(
+                            "INSTALL_PERMISSION_REQUIRED",
+                            "Allow JFZ Reader to install unknown apps, then try again.",
+                            null,
+                        )
+                    } catch (_: ActivityNotFoundException) {
+                        result.error(
+                            "INSTALL_PERMISSION_UNAVAILABLE",
+                            "This device does not expose unknown-app install settings.",
+                            null,
+                        )
+                    }
                 } else {
                     result.success(true)
                 }

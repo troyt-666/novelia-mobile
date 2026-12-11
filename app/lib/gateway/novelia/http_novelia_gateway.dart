@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'novelia_gateway.dart';
 import 'novelia_request_policy.dart';
@@ -180,8 +181,8 @@ class NoveliaJsonCodec {
       id: _integer(value['id'], 'comment.id').toString(),
       username: _string(value['authorUsername'], 'comment.authorUsername'),
       content: _string(value['content'], 'comment.content'),
-      // Both hidden and deleted comments must suppress their original body.
-      hidden: status != 0,
+      // Hidden, deleted, and blacklisted-author comments suppress their body.
+      hidden: status != 0 || value['authorBlocked'] == true,
       createdAt: createdAt.toUtc(),
       replies: replies
           .map(
@@ -283,7 +284,11 @@ class HttpNoveliaGateway implements NoveliaGateway {
   }) : baseUri = baseUri ?? Uri.parse('https://n.novelia.cc/api/'),
        commentsBaseUri = commentsBaseUri ?? noveliaCommentsBaseUri,
        _client = client ?? HttpClient(),
-       _ownsClient = client == null;
+       _ownsClient = client == null {
+    if (_ownsClient) {
+      _client.connectionTimeout = requestTimeout;
+    }
+  }
 
   final Uri baseUri;
   final Uri commentsBaseUri;
@@ -343,6 +348,7 @@ class HttpNoveliaGateway implements NoveliaGateway {
     final json = await _getJson(
       commentsBaseUri.resolve(_segment(key.commentSite)).toString(),
       query: {'page': '${page + 1}', 'page_size': '$pageSize'},
+      allowAnonymousFallback: true,
     );
     return codec.decodeCommentPage(json, pageSize: pageSize);
   }
@@ -355,6 +361,7 @@ class HttpNoveliaGateway implements NoveliaGateway {
     String relativePath, {
     Map<String, String>? query,
     void Function(int bytesReceived, int? totalBytes)? onReceiveProgress,
+    bool allowAnonymousFallback = false,
   }) async {
     final resolved = baseUri.resolve(relativePath);
     final uri = query == null
@@ -378,7 +385,23 @@ class HttpNoveliaGateway implements NoveliaGateway {
             token: refreshed,
             onReceiveProgress: onReceiveProgress,
           );
+        } else if (allowAnonymousFallback) {
+          exchange = await _sendGet(
+            uri,
+            token: null,
+            onReceiveProgress: onReceiveProgress,
+          );
         }
+      }
+      if (exchange.statusCode == 401 &&
+          allowAnonymousFallback &&
+          token != null &&
+          token.trim().isNotEmpty) {
+        exchange = await _sendGet(
+          uri,
+          token: null,
+          onReceiveProgress: onReceiveProgress,
+        );
       }
       if (exchange.statusCode < 200 || exchange.statusCode >= 300) {
         throw _statusFailure(exchange.statusCode);
@@ -427,31 +450,53 @@ class HttpNoveliaGateway implements NoveliaGateway {
         'The service host is not allowed.',
       );
     }
-    final request = await _client.getUrl(uri).timeout(requestTimeout);
-    pinNoveliaHttpRequest(request);
-    request.headers.set(HttpHeaders.acceptHeader, ContentType.json.mimeType);
-    if (token != null && token.trim().isNotEmpty) {
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    final deadline = DateTime.now().add(requestTimeout);
+    Duration remaining() {
+      final left = deadline.difference(DateTime.now());
+      if (left <= Duration.zero) {
+        throw TimeoutException('The service request timed out.');
+      }
+      return left;
     }
-    final response = await request.close().timeout(requestTimeout);
-    final contentLength = int.tryParse(
-      response.headers.value(HttpHeaders.contentLengthHeader) ?? '',
-    );
-    final totalBytes = contentLength != null && contentLength >= 0
-        ? contentLength
-        : null;
-    final bytes = <int>[];
-    await for (final chunk in response.timeout(requestTimeout)) {
-      if (bytes.length + chunk.length > maximumResponseBytes) {
+
+    HttpClientRequest? request;
+    try {
+      request = await _client.getUrl(uri).timeout(remaining());
+      pinNoveliaHttpRequest(request);
+      request.headers.set(HttpHeaders.acceptHeader, ContentType.json.mimeType);
+      if (token != null && token.trim().isNotEmpty) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+      final response = await request.close().timeout(remaining());
+      final contentLength = int.tryParse(
+        response.headers.value(HttpHeaders.contentLengthHeader) ?? '',
+      );
+      final totalBytes = contentLength != null && contentLength >= 0
+          ? contentLength
+          : null;
+      if (totalBytes != null && totalBytes > maximumResponseBytes) {
+        await response.drain<void>();
         throw const NoveliaGatewayException(
           NoveliaGatewayFailureKind.invalidResponse,
           'The service response exceeded the configured size limit.',
         );
       }
-      bytes.addAll(chunk);
-      onReceiveProgress?.call(bytes.length, totalBytes);
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(remaining())) {
+        if (builder.length + chunk.length > maximumResponseBytes) {
+          throw const NoveliaGatewayException(
+            NoveliaGatewayFailureKind.invalidResponse,
+            'The service response exceeded the configured size limit.',
+          );
+        }
+        builder.add(chunk);
+        onReceiveProgress?.call(builder.length, totalBytes);
+      }
+      return (statusCode: response.statusCode, bytes: builder.takeBytes());
+    } on TimeoutException {
+      request?.abort();
+      rethrow;
     }
-    return (statusCode: response.statusCode, bytes: bytes);
   }
 
   static NoveliaGatewayException _statusFailure(int statusCode) {

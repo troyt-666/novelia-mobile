@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'app_version.dart';
 
@@ -218,27 +219,56 @@ Future<String> _loadHttpsManifest(Uri uri) async {
   if (uri.scheme != 'https') {
     throw const FormatException('The update feed must use HTTPS.');
   }
-  final client = HttpClient()..userAgent = 'JFZ-Reader-Update-Check/1';
+  const maxBytes = 256 * 1024;
+  final client = HttpClient()
+    ..userAgent = 'JFZ-Reader-Update-Check/1'
+    ..connectionTimeout = const Duration(seconds: 8);
   try {
-    final request = await client
-        .getUrl(uri)
-        .timeout(const Duration(seconds: 8));
-    request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-    final response = await request.close().timeout(const Duration(seconds: 8));
+    var currentUri = uri;
+    late HttpClientResponse response;
+    for (var hops = 0; ; hops++) {
+      final request = await client
+          .getUrl(currentUri)
+          .timeout(const Duration(seconds: 8));
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      response = await request.close().timeout(const Duration(seconds: 8));
+      if (response.isRedirect && hops < 5) {
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        await response.drain<void>().catchError((_) {});
+        if (location == null || location.trim().isEmpty) {
+          throw const FormatException('Update redirect lacked a Location.');
+        }
+        final next = currentUri.resolve(location);
+        if (next.scheme != 'https') {
+          throw const FormatException(
+            'The update feed redirected away from HTTPS.',
+          );
+        }
+        currentUri = next;
+        continue;
+      }
+      break;
+    }
     if (response.statusCode != HttpStatus.ok) {
+      await response.drain<void>().catchError((_) {});
       throw HttpException(
         'Update feed returned HTTP ${response.statusCode}.',
-        uri: uri,
+        uri: currentUri,
       );
     }
-    final body = await utf8.decoder
-        .bind(response)
-        .join()
-        .timeout(const Duration(seconds: 8));
-    if (body.length > 256 * 1024) {
+    if (response.contentLength > maxBytes) {
+      await response.drain<void>().catchError((_) {});
       throw const FormatException('The update manifest is too large.');
     }
-    return body;
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in response.timeout(const Duration(seconds: 8))) {
+      if (builder.length + chunk.length > maxBytes) {
+        throw const FormatException('The update manifest is too large.');
+      }
+      builder.add(chunk);
+    }
+    return utf8.decode(builder.takeBytes());
   } finally {
     client.close(force: true);
   }
@@ -292,7 +322,15 @@ void _requireTrustedReleaseUri(Uri uri, {required bool download}) {
   final requiredPath = download
       ? '${_trustedReleasePath}download/'
       : _trustedReleasePath;
-  if (uri.host != 'github.com' || !uri.path.startsWith(requiredPath)) {
+  final hasTraversal = uri.pathSegments.any(
+    (segment) => segment == '..' || segment == '.',
+  );
+  if (uri.scheme != 'https' ||
+      uri.host != 'github.com' ||
+      uri.userInfo.isNotEmpty ||
+      (uri.hasPort && uri.port != 443) ||
+      hasTraversal ||
+      !uri.path.startsWith(requiredPath)) {
     throw const FormatException('Untrusted GitHub release URL.');
   }
 }

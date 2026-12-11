@@ -19,7 +19,9 @@ class AccountSessionController extends ChangeNotifier {
 
   AccountSessionSnapshot _snapshot = const AccountSessionSnapshot.signedOut();
   StoredAccountSession? _session;
+  ReaderAccountProfile? _profile;
   Future<StoredAccountSession?>? _refreshInFlight;
+  bool _refreshReportUnavailable = false;
   var _epoch = 0;
   Future<void> _mutationQueue = Future<void>.value();
 
@@ -38,7 +40,9 @@ class AccountSessionController extends ChangeNotifier {
   }
 
   Future<void> restore() async {
+    int? restoreEpoch;
     await _enqueueMutation(() async {
+      if (_session != null && _snapshot.isSignedIn) return;
       _setSnapshot(const AccountSessionSnapshot.restoring());
       try {
         final stored = await store.read();
@@ -48,42 +52,58 @@ class AccountSessionController extends ChangeNotifier {
         }
         final profile = decodeNoveliaAccessToken(stored.accessToken);
         _session = stored;
+        _profile = profile;
+        restoreEpoch = _epoch;
         _setSnapshot(AccountSessionSnapshot.restoring(profile: profile));
       } on Object {
         await _clearLocalSession();
       }
     });
-    await _refresh();
+    if (restoreEpoch != null && _epoch == restoreEpoch) {
+      await _refresh();
+    }
   }
 
   Future<void> login({
     required String username,
     required String password,
   }) async {
-    final previous = _session;
     final session = await gateway.login(username: username, password: password);
     final profile = decodeNoveliaAccessToken(session.accessToken);
+    StoredAccountSession? previous;
     await _enqueueMutation(() async {
+      previous = _session;
       _epoch += 1;
       await store.write(session);
       _session = session;
+      _profile = profile;
       _refreshInFlight = null;
+      _refreshReportUnavailable = false;
       _setSnapshot(AccountSessionSnapshot.signedIn(profile));
     });
     if (previous == null) return;
     try {
-      await gateway.logout(previous);
+      await gateway.logout(previous!);
     } on Object {
       // The new local session is authoritative. Expiring the previous remote
       // refresh cookie is best effort.
     }
   }
 
-  Future<String?> accessToken({bool forceRefresh = false}) async {
+  Future<String?> accessToken({
+    bool forceRefresh = false,
+    String? rejectedToken,
+  }) async {
     final session = _session;
     if (session == null) return null;
     try {
-      final profile = decodeNoveliaAccessToken(session.accessToken);
+      if (forceRefresh &&
+          rejectedToken != null &&
+          session.accessToken != rejectedToken) {
+        return session.accessToken;
+      }
+      final profile =
+          _profile ?? decodeNoveliaAccessToken(session.accessToken);
       final refreshAt = profile.expiresAt.subtract(const Duration(minutes: 2));
       if (!forceRefresh && _now().toUtc().isBefore(refreshAt)) {
         return session.accessToken;
@@ -103,14 +123,15 @@ class AccountSessionController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    final session = _session;
+    StoredAccountSession? session;
     await _enqueueMutation(() async {
+      session = _session;
       await store.clear();
       _forgetSession();
     });
     if (session == null) return;
     try {
-      await gateway.logout(session);
+      await gateway.logout(session!);
     } on Object {
       // Local credential deletion is authoritative. Remote expiry is best
       // effort and must never resurrect a locally logged-out session.
@@ -119,23 +140,26 @@ class AccountSessionController extends ChangeNotifier {
 
   Future<StoredAccountSession?> _refresh({bool reportUnavailable = true}) {
     final existing = _refreshInFlight;
-    if (existing != null) return existing;
+    if (existing != null) {
+      if (reportUnavailable) _refreshReportUnavailable = true;
+      return existing;
+    }
     final session = _session;
     if (session == null) return Future.value(null);
-    final future = _performRefresh(
-      session,
-      reportUnavailable: reportUnavailable,
-    );
+    _refreshReportUnavailable = reportUnavailable;
+    final future = _performRefresh(session);
     _refreshInFlight = future;
     return future.whenComplete(() {
-      if (identical(_refreshInFlight, future)) _refreshInFlight = null;
+      if (identical(_refreshInFlight, future)) {
+        _refreshInFlight = null;
+        _refreshReportUnavailable = false;
+      }
     });
   }
 
   Future<StoredAccountSession?> _performRefresh(
-    StoredAccountSession current, {
-    required bool reportUnavailable,
-  }) async {
+    StoredAccountSession current,
+  ) async {
     final epoch = _epoch;
     try {
       final refreshed = await gateway.refresh(current);
@@ -144,6 +168,7 @@ class AccountSessionController extends ChangeNotifier {
         final profile = decodeNoveliaAccessToken(refreshed.accessToken);
         await store.write(refreshed);
         _session = refreshed;
+        _profile = profile;
         _setSnapshot(AccountSessionSnapshot.signedIn(profile));
         return refreshed;
       });
@@ -155,10 +180,10 @@ class AccountSessionController extends ChangeNotifier {
         if (_epoch != epoch || !identical(_session, current)) return null;
         if (error is NoveliaAuthException && _invalidatesSession(error)) {
           await _clearLocalSession();
-        } else if (reportUnavailable) {
+        } else if (_refreshReportUnavailable) {
           _setSnapshot(
             AccountSessionSnapshot.unavailable(
-              decodeNoveliaAccessToken(current.accessToken),
+              _profile ?? decodeNoveliaAccessToken(current.accessToken),
               message: '暂时无法连接账号服务，本地阅读仍可使用',
             ),
           );
@@ -180,7 +205,9 @@ class AccountSessionController extends ChangeNotifier {
   void _forgetSession() {
     _epoch += 1;
     _refreshInFlight = null;
+    _refreshReportUnavailable = false;
     _session = null;
+    _profile = null;
     _setSnapshot(const AccountSessionSnapshot.signedOut());
   }
 

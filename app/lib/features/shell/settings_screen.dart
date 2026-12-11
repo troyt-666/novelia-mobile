@@ -394,6 +394,7 @@ class SettingsScreen extends StatelessWidget {
               await Clipboard.setData(ClipboardData(text: diagnostics));
               if (!dialogContext.mounted) return;
               Navigator.of(dialogContext).pop();
+              if (!context.mounted) return;
               ScaffoldMessenger.of(context)
                 ..hideCurrentSnackBar()
                 ..showSnackBar(const SnackBar(content: Text('诊断信息已复制')));
@@ -522,8 +523,11 @@ class _UpdateTileState extends State<_UpdateTile> {
   @override
   void didUpdateWidget(covariant _UpdateTile oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if ((oldWidget.onCheckForUpdate != widget.onCheckForUpdate ||
-            oldWidget.appVersion.display != widget.appVersion.display) &&
+    final checkerNewlyAvailable =
+        oldWidget.onCheckForUpdate == null && widget.onCheckForUpdate != null;
+    final versionChanged =
+        oldWidget.appVersion.display != widget.appVersion.display;
+    if ((checkerNewlyAvailable || versionChanged) &&
         widget.onCheckForUpdate != null &&
         widget.appVersion.name.isNotEmpty) {
       unawaited(_check());

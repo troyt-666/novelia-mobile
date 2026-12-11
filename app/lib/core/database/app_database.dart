@@ -31,8 +31,9 @@ final class NoveliaDatabase {
     Directory(p.dirname(filePath)).createSync(recursive: true);
     final database = sqlite3.open(filePath);
     try {
-      initialize(database);
       database.execute('PRAGMA journal_mode = WAL;');
+      database.execute('PRAGMA synchronous = NORMAL;');
+      initialize(database);
       return database;
     } catch (_) {
       database.close();
@@ -150,6 +151,34 @@ final class NoveliaDatabase {
         );
         database.userVersion = 11;
       });
+    }
+    _ensurePerformanceIndices(database);
+  }
+
+  static void _ensurePerformanceIndices(Database database) {
+    final tables = {
+      for (final row in database.select(
+        "SELECT name FROM sqlite_master WHERE type = 'table';",
+      ))
+        row['name'] as String,
+    };
+    if (tables.contains('download_intents')) {
+      database.execute(
+        'CREATE INDEX IF NOT EXISTS download_intents_novel_idx '
+        'ON download_intents (novel_id);',
+      );
+    }
+    if (tables.contains('reading_progress')) {
+      database.execute(
+        'CREATE INDEX IF NOT EXISTS reading_progress_updated_idx '
+        'ON reading_progress (updated_at_us DESC, novel_id);',
+      );
+    }
+    if (tables.contains('bookmarks')) {
+      database.execute(
+        'CREATE INDEX IF NOT EXISTS bookmarks_created_idx '
+        'ON bookmarks (created_at_us DESC, id);',
+      );
     }
   }
 
@@ -440,7 +469,11 @@ final class NoveliaDatabase {
       database.execute('COMMIT;');
       return result;
     } catch (_) {
-      database.execute('ROLLBACK;');
+      try {
+        database.execute('ROLLBACK;');
+      } on Object {
+        // Ignore if SQLite already auto-rolled back; preserve the root error.
+      }
       rethrow;
     }
   }

@@ -5,8 +5,26 @@ class SceneDelegate: FlutterSceneDelegate {
 
 }
 
+private final class _GeometryStreamHandler: NSObject, FlutterStreamHandler {
+  weak var owner: ReaderFlutterViewController?
+
+  init(owner: ReaderFlutterViewController) {
+    self.owner = owner
+  }
+
+  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+    owner?.attachGeometrySink(events)
+    return nil
+  }
+
+  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    owner?.detachGeometrySink()
+    return nil
+  }
+}
+
 // Each Flutter window owns its geometry subscription and reports in UIKit points.
-final class ReaderFlutterViewController: FlutterViewController, FlutterStreamHandler {
+final class ReaderFlutterViewController: FlutterViewController {
   private var geometryChannel: FlutterEventChannel?
   private var geometrySink: FlutterEventSink?
   private var previousGeometry: NSDictionary?
@@ -16,19 +34,24 @@ final class ReaderFlutterViewController: FlutterViewController, FlutterStreamHan
     let channel = FlutterEventChannel(
       name: "io.github.troyt666.jfzreader/window_geometry", binaryMessenger: binaryMessenger)
     geometryChannel = channel
-    channel.setStreamHandler(self)
+    channel.setStreamHandler(_GeometryStreamHandler(owner: self))
   }
 
-  func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+  deinit {
+    geometryChannel?.setStreamHandler(nil)
+  }
+
+  fileprivate func attachGeometrySink(_ events: @escaping FlutterEventSink) {
     geometrySink = events
     previousGeometry = nil
+    if view.bounds.size != .zero {
+      publishGeometry()
+    }
     view.setNeedsUpdateConstraints()
-    return nil
   }
 
-  func onCancel(withArguments arguments: Any?) -> FlutterError? {
+  fileprivate func detachGeometrySink() {
     geometrySink = nil
-    return nil
   }
 
   override func updateViewConstraints() {
@@ -38,6 +61,16 @@ final class ReaderFlutterViewController: FlutterViewController, FlutterStreamHan
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+    publishGeometry()
+  }
+
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    publishGeometry()
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
     publishGeometry()
   }
 

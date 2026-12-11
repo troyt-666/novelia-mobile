@@ -1,6 +1,38 @@
 part of 'sqlite_offline_repository.dart';
 
 extension ReaderBackupRepository on SqliteOfflineRepository {
+  Future<ReaderBackup> exportBackupAsync({bool includeContent = false}) {
+    final path = databasePath;
+    if (path == null) {
+      return Future<ReaderBackup>.sync(
+        () => exportBackup(includeContent: includeContent),
+      );
+    }
+    return Isolate.run(() {
+      final worker = SqliteOfflineRepository.openFile(path);
+      try {
+        return worker.exportBackup(includeContent: includeContent);
+      } finally {
+        worker.close();
+      }
+    });
+  }
+
+  Future<BackupPreview> previewBackupAsync(ReaderBackup backup) {
+    final path = databasePath;
+    if (path == null) {
+      return Future<BackupPreview>.sync(() => previewBackup(backup));
+    }
+    return Isolate.run(() {
+      final worker = SqliteOfflineRepository.openFile(path);
+      try {
+        return worker.previewBackup(backup);
+      } finally {
+        worker.close();
+      }
+    });
+  }
+
   ReaderBackup exportBackup({bool includeContent = false, DateTime? now}) {
     _checkOpen();
     return _transaction(() {
@@ -68,46 +100,50 @@ extension ReaderBackupRepository on SqliteOfflineRepository {
           backup.tables.length != ReaderBackup.tableNames.length) {
         throw const FormatException('Unexpected tables');
       }
-      for (final table in ReaderBackup.tableNames) {
-        final columns = stage._database.select('PRAGMA table_info($table);');
-        final names = columns.map((c) => c['name'] as String).toSet();
-        for (final rawRow in backup.rows(table)) {
-          final row = <String, Object?>{...rawRow};
-          if (table == 'cached_chapter_payloads' &&
-              !row.containsKey('illustrations_json')) {
-            row['illustrations_json'] = '{}';
-            row['illustrations_complete'] =
-                (row['japanese_blocks_json'] as String).contains('<图片>')
-                ? 0
-                : 1;
-          }
-          if (row.length != names.length || !names.containsAll(row.keys)) {
-            throw const FormatException('Unexpected columns');
-          }
-          for (final column in columns) {
-            final key = column['name'] as String;
-            final value = row[key];
-            if (value == null) {
-              if (column['notnull'] == 1) {
-                throw const FormatException('Missing field');
-              }
-            } else {
-              final valid = switch (column['type']) {
-                'TEXT' => value is String,
-                'INTEGER' => value is int,
-                'REAL' => value is num && value.isFinite,
-                _ => false,
-              };
-              if (!valid) throw const FormatException('Invalid field type');
-              if (key.endsWith('_us') &&
-                  (value is! int || value < 0 || value > 8640000000000000000)) {
-                throw const FormatException('Invalid timestamp');
+      stage._transaction(() {
+        for (final table in ReaderBackup.tableNames) {
+          final columns = stage._database.select('PRAGMA table_info($table);');
+          final names = columns.map((c) => c['name'] as String).toSet();
+          for (final rawRow in backup.rows(table)) {
+            final row = <String, Object?>{...rawRow};
+            if (table == 'cached_chapter_payloads' &&
+                !row.containsKey('illustrations_json')) {
+              row['illustrations_json'] = '{}';
+              row['illustrations_complete'] =
+                  (row['japanese_blocks_json'] as String).contains('<图片>')
+                  ? 0
+                  : 1;
+            }
+            if (row.length != names.length || !names.containsAll(row.keys)) {
+              throw const FormatException('Unexpected columns');
+            }
+            for (final column in columns) {
+              final key = column['name'] as String;
+              final value = row[key];
+              if (value == null) {
+                if (column['notnull'] == 1) {
+                  throw const FormatException('Missing field');
+                }
+              } else {
+                final valid = switch (column['type']) {
+                  'TEXT' => value is String,
+                  'INTEGER' => value is int,
+                  'REAL' => value is num && value.isFinite,
+                  _ => false,
+                };
+                if (!valid) throw const FormatException('Invalid field type');
+                if (key.endsWith('_us') &&
+                    (value is! int ||
+                        value < 0 ||
+                        value > 8640000000000000000)) {
+                  throw const FormatException('Invalid timestamp');
+                }
               }
             }
+            _insertBackupRow(stage._database, table, row);
           }
-          _insertBackupRow(stage._database, table, row);
         }
-      }
+      });
       for (final progress in stage.listReadingProgress()) {
         SqliteOfflineRepository._validatePosition(
           progress.novelId,
@@ -411,13 +447,14 @@ extension ReaderBackupRepository on SqliteOfflineRepository {
           final key = _intentKey(intent);
           var id = semanticIntents[key];
           if (id == null) {
-            id = intent.id;
-            if (intentById(id) != null) {
-              id = 'backup-intent-${sha256.convert(utf8.encode(key))}';
+            var resolvedId = intent.id;
+            if (intentById(resolvedId) != null) {
+              resolvedId = 'backup-intent-${sha256.convert(utf8.encode(key))}';
+              while (intentById(resolvedId) != null) {
+                resolvedId = '$resolvedId-1';
+              }
             }
-            if (intentById(id) != null) {
-              throw const BackupException('下载记录标识冲突，未导入任何数据。');
-            }
+            id = resolvedId;
             final row = intentRows[intent.id]!;
             _insertBackupRow(_database, 'download_intents', {
               ...row,
@@ -438,9 +475,11 @@ extension ReaderBackupRepository on SqliteOfflineRepository {
           if (!existingCopies.add(key)) continue;
           final payload = stage.chapterPayloadById(copy.payloadId!)!;
           final payloadRow = payloadRows[payload.id]!;
-          // Namespaced by all content, not the exporting installation's ID.
+          // Namespaced by content fields only, excluding the source installation's ID.
+          final contentRow = <String, Object?>{...payloadRow}
+            ..remove('payload_id');
           final payloadId =
-              'backup-payload-${sha256.convert(utf8.encode(jsonEncode(payloadRow)))}';
+              'backup-payload-${sha256.convert(utf8.encode(jsonEncode(contentRow)))}';
           if (_payloadById(payloadId) == null) {
             _insertBackupRow(_database, 'cached_chapter_payloads', {
               ...payloadRow,
@@ -517,7 +556,13 @@ extension ReaderBackupRepository on SqliteOfflineRepository {
               chapterId: chapterId,
               sourceName: intent.translationSource.name,
             );
-            if (_taskById(taskId) != null) continue;
+            final existingTask = _taskById(taskId);
+            if (existingTask != null) {
+              if (existingTask.state != DownloadTaskState.removed) continue;
+              _database.execute('DELETE FROM download_tasks WHERE id = ?;', [
+                taskId,
+              ]);
+            }
             _insertTask(
               DownloadTask.queued(
                 id: taskId,
@@ -594,9 +639,10 @@ String _positionLabel(ReadingPosition p, CachedNovelDetail? detail) {
       ? chapter.japaneseTitle
       : chapter.chineseTitle;
   final paragraph = RegExp(r'(\d+)$').firstMatch(p.blockId)?.group(1);
-  return paragraph == null
+  final parsed = paragraph == null ? null : int.tryParse(paragraph);
+  return parsed == null
       ? '$title · 已保存段落位置'
-      : '$title · 第 ${int.parse(paragraph) + 1} 段附近';
+      : '$title · 第 ${parsed + 1} 段附近';
 }
 
 Map<String, Object?> _backupPlaceholderNovel(String id, DateTime now) => {

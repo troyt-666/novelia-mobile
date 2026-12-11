@@ -92,5 +92,14 @@ export default class AccountSessionStore {
     const store = await preferences.getPreferences(this.context, { name: 'account_session' });
     await store.delete('encrypted');
     await store.flush();
+    const query: asset.AssetMap = new Map();
+    query.set(asset.Tag.ALIAS, this.alias);
+    try {
+      asset.removeSync(query);
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) {
+        throw error as Error;
+      }
+    }
   }
 }

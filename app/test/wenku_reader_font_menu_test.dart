@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jfzreader/core/layout/reader_window.dart';
 import 'package:jfzreader/features/wenku/wenku_epub_document.dart';
 import 'package:jfzreader/features/wenku/wenku_reader_screen.dart';
 
@@ -29,6 +30,51 @@ void main() {
 
     expect(dismissed, isTrue);
   });
+
+  testWidgets(
+    'EPUB settings keep the panel clear and consume taps on the toolbar side',
+    (tester) async {
+      const slot = Rect.fromLTWH(400, 174, 48, 470);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(466, 678);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      var dismissed = false;
+      var pageTapped = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ReaderWindow(
+            sideSlot: slot,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => pageTapped = true,
+                ),
+                WenkuReaderSettingsOverlay(
+                  currentFontSize: 18,
+                  palette: WenkuEpubPalette.automatic,
+                  japaneseOpacity: .68,
+                  onDismiss: () => dismissed = true,
+                  onFontSizeSelected: (_) {},
+                  onPaletteSelected: (_) {},
+                  onJapaneseOpacitySelected: (_) {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(
+        tester.getRect(find.byType(SingleChildScrollView)).right,
+        lessThan(slot.left),
+      );
+      await tester.tapAt(const Offset(460, 300));
+      expect(dismissed, isTrue);
+      expect(pageTapped, isFalse);
+    },
+  );
 
   testWidgets('font-size overlay reports a selected size', (tester) async {
     double? selected;

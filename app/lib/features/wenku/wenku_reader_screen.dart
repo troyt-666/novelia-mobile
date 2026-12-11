@@ -46,6 +46,7 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
   String? _failureDetails;
   var _generation = 0;
   var _spineGeneration = 0;
+  var _dispatchedSpineGeneration = 0;
   var _spineIndex = 0;
   var _localFraction = 0.0;
   var _overallProgress = 0.0;
@@ -71,8 +72,26 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
         saved.spineIndex < widget.document.spineLength) {
       _spineIndex = saved.spineIndex;
       _localFraction = saved.fraction.clamp(0, 1);
+      final length = widget.document.spineLength;
+      if (length > 0) {
+        _overallProgress = ((_spineIndex + _localFraction) / length)
+            .clamp(0, 1)
+            .toDouble();
+      }
     }
     _initialize();
+  }
+
+  @override
+  void dispose() {
+    _exiting = true;
+    final controller = _controller;
+    if (controller != null) {
+      unawaited(
+        controller.removeJavaScriptChannel('ReaderBridge').catchError((_) {}),
+      );
+    }
+    super.dispose();
   }
 
   bool _sideTools = false;
@@ -113,14 +132,15 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
           NavigationDelegate(
             onNavigationRequest: (request) {
               final uri = Uri.tryParse(request.url);
-              return uri == null ||
-                      uri.scheme == 'about' ||
-                      uri.scheme == 'data'
+              return uri != null && uri.scheme == 'about'
                   ? NavigationDecision.navigate
                   : NavigationDecision.prevent;
             },
             onPageFinished: (_) {
-              if (generation == _generation) _restoreWithinSpine();
+              if (generation == _generation &&
+                  _dispatchedSpineGeneration == _spineGeneration) {
+                unawaited(_restoreWithinSpine());
+              }
             },
             onWebResourceError: (error) {
               // WebKit reports a cancelled provisional navigation as -999
@@ -156,6 +176,8 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
       _failure = error;
       _failureDetails = details ?? _failureMessage(error);
       _loading = false;
+      _controlsVisible = true;
+      _fontMenuVisible = false;
     });
   }
 
@@ -164,6 +186,8 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
     try {
       final value = jsonDecode(message.message);
       if (value is! Map) return;
+      final gen = value['gen'];
+      if (gen is num && gen.toInt() != _spineGeneration) return;
       final action = value['action'];
       if (action == 'next') {
         unawaited(_next());
@@ -240,8 +264,10 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
             : widget.order == WenkuBilingualOrder.japaneseFirst,
         palette: _palette,
         japaneseOpacity: _japaneseOpacity,
+        spineGeneration: generation,
       );
       if (!mounted || generation != _spineGeneration) return;
+      _dispatchedSpineGeneration = generation;
       await controller.loadHtmlString(html);
     } on Object catch (error) {
       if (!mounted || generation != _spineGeneration) return;
@@ -250,27 +276,40 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
   }
 
   Future<void> _applyBookMargins() async {
-    await _controller?.runJavaScript(
-      "window.readerUseSideTools?.(${_sideTools ? 'true' : 'false'});",
-    );
+    try {
+      await _controller?.runJavaScript(
+        "window.readerUseSideTools?.(${_sideTools ? 'true' : 'false'});",
+      );
+    } on Object {
+      // Ignore transient races while a spine is being replaced.
+    }
   }
 
   Future<void> _restoreWithinSpine() async {
     final controller = _controller;
     if (controller == null) return;
     final generation = _spineGeneration;
-    await _applyBookMargins();
-    if (!mounted || generation != _spineGeneration) return;
-    final fragment = _pendingFragment;
-    if (fragment != null) {
-      await controller.runJavaScript(
-        'readerSetFragment(${jsonEncode(fragment)});',
-      );
-      _pendingFragment = null;
-    } else {
-      await controller.runJavaScript('readerSetFraction($_localFraction);');
+    try {
+      await _applyBookMargins();
+      if (!mounted || generation != _spineGeneration) return;
+      final fragment = _pendingFragment;
+      if (fragment != null) {
+        await controller.runJavaScript(
+          'readerSetFragment(${jsonEncode(fragment)});',
+        );
+        if (generation == _spineGeneration) _pendingFragment = null;
+      } else {
+        await controller.runJavaScript('readerSetFraction($_localFraction);');
+      }
+      // Re-sync side-tools margin if ReaderWindow updated while awaiting JS.
+      if (mounted && generation == _spineGeneration) {
+        await _applyBookMargins();
+      }
+    } on Object {
+      // Do not leave _awaitingRestore stuck permanently if WebView raced.
+    } finally {
+      if (generation == _spineGeneration) _awaitingRestore = false;
     }
-    if (generation == _spineGeneration) _awaitingRestore = false;
   }
 
   WenkuEpubColors _resolvedColors() => _palette.resolve(
@@ -318,6 +357,8 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
       if (_spineIndex + 1 >= document.spineLength) return;
       setState(() => _spineIndex += 1);
       await _loadSpine();
+    } on Object {
+      // Ignore transient WebView teardown/navigation races.
     } finally {
       _turningPage = false;
     }
@@ -335,6 +376,8 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
       if (_jsString(result) != 'boundary' || _spineIndex <= 0) return;
       setState(() => _spineIndex -= 1);
       await _loadSpine(fraction: 1);
+    } on Object {
+      // Ignore transient WebView teardown/navigation races.
     } finally {
       _turningPage = false;
     }
@@ -378,7 +421,16 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
       _fontSize = fontSize;
       _fontMenuVisible = false;
     });
-    await _loadSpine(fraction: _localFraction);
+    final controller = _controller;
+    if (controller == null || _loading) {
+      await _loadSpine(fraction: _localFraction);
+      return;
+    }
+    try {
+      await controller.runJavaScript('window.readerSetFontSize?.($_fontSize);');
+    } on Object {
+      if (mounted) await _loadSpine(fraction: _localFraction);
+    }
   }
 
   void _setPalette(WenkuEpubPalette palette) {
@@ -393,12 +445,20 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
 
   Future<void> _seek(double value) async {
     final document = _document;
-    if (document == null) return;
-    final scaled = value.clamp(0, 0.999999) * document.spineLength;
-    final index = scaled.floor().clamp(0, document.spineLength - 1);
-    final fraction = (scaled - index).toDouble();
+    if (document == null || document.spineLength == 0) return;
+    final clamped = value.clamp(0.0, 1.0).toDouble();
+    final int index;
+    final double fraction;
+    if (clamped >= 1.0) {
+      index = document.spineLength - 1;
+      fraction = 1.0;
+    } else {
+      final scaled = clamped * document.spineLength;
+      index = scaled.floor().clamp(0, document.spineLength - 1);
+      fraction = (scaled - index).clamp(0.0, 1.0).toDouble();
+    }
     setState(() {
-      _overallProgress = value;
+      _overallProgress = clamped;
       _spineIndex = index;
     });
     await _loadSpine(fraction: fraction);
@@ -574,18 +634,14 @@ class _WenkuReaderScreenState extends State<WenkuReaderScreen> {
               ),
             if (_fontMenuVisible && _failure == null)
               Positioned.fill(
-                left: insets.left,
-                right: insets.right,
-                child: DisplayFeatureSubScreen(
-                  child: WenkuReaderSettingsOverlay(
-                    currentFontSize: _fontSize,
-                    palette: _palette,
-                    japaneseOpacity: _japaneseOpacity,
-                    onDismiss: () => setState(() => _fontMenuVisible = false),
-                    onFontSizeSelected: _setFontSize,
-                    onPaletteSelected: _setPalette,
-                    onJapaneseOpacitySelected: _setJapaneseOpacity,
-                  ),
+                child: WenkuReaderSettingsOverlay(
+                  currentFontSize: _fontSize,
+                  palette: _palette,
+                  japaneseOpacity: _japaneseOpacity,
+                  onDismiss: () => setState(() => _fontMenuVisible = false),
+                  onFontSizeSelected: _setFontSize,
+                  onPaletteSelected: _setPalette,
+                  onJapaneseOpacitySelected: _setJapaneseOpacity,
                 ),
               ),
           ],
@@ -631,112 +687,133 @@ class WenkuReaderSettingsOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final window = ReaderWindow.of(context);
+    final slot = window?.sideSlot;
     return Stack(
       children: [
         Positioned.fill(
-          child: Semantics(
-            button: true,
-            label: '关闭阅读设置',
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: onDismiss,
-              child: const SizedBox.expand(),
-            ),
-          ),
+          child: ModalBarrier(onDismiss: onDismiss, semanticsLabel: '关闭阅读设置'),
         ),
-        Positioned(
-          right: 12,
-          bottom: MediaQuery.paddingOf(context).bottom + 72,
-          child: Material(
-            elevation: 8,
-            color: colors.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(12),
-            clipBehavior: Clip.antiAlias,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * .72,
-              ),
-              child: SizedBox(
-                width: (MediaQuery.sizeOf(context).width - 24).clamp(
-                  0.0,
-                  292.0,
-                ),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '阅读设置',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 14),
-                      Text('背景', style: Theme.of(context).textTheme.labelLarge),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 7,
-                        runSpacing: 4,
-                        children: [
-                          for (final option in WenkuEpubPalette.values)
-                            ChoiceChip(
-                              key: ValueKey(
-                                'wenku-reader-palette-${option.name}',
-                              ),
-                              label: Text(option.label),
-                              selected: palette == option,
-                              onSelected: (_) => onPaletteSelected(option),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        '日文原文',
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
-                      const SizedBox(height: 8),
-                      SegmentedButton<double>(
-                        key: const ValueKey('wenku-reader-japanese-opacity'),
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(value: .45, label: Text('弱')),
-                          ButtonSegment(value: .68, label: Text('标准')),
-                          ButtonSegment(value: .9, label: Text('清晰')),
-                        ],
-                        selected: {japaneseOpacity},
-                        onSelectionChanged: (value) =>
-                            onJapaneseOpacitySelected(value.single),
-                      ),
-                      const SizedBox(height: 12),
-                      const Divider(),
-                      Text('字号', style: Theme.of(context).textTheme.labelLarge),
-                      for (final option in const <(double, String)>[
-                        (15, '小字号'),
-                        (18, '标准字号'),
-                        (22, '大字号'),
-                        (26, '特大字号'),
-                      ])
-                        ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          leading: Icon(
-                            currentFontSize == option.$1
-                                ? Icons.radio_button_checked
-                                : Icons.radio_button_unchecked,
-                            size: 20,
-                          ),
-                          title: Text(option.$2),
-                          onTap: () => onFontSizeSelected(option.$1),
-                        ),
-                    ],
+        Positioned.fill(
+          child: DisplayFeatureSubScreen(
+            anchorPoint: slot?.center,
+            child: Builder(
+              builder: (subContext) {
+                final subMedia = MediaQuery.of(subContext);
+                final insets = window?.controlInsets(subMedia) ?? subMedia.padding;
+                final slotOnLeft =
+                    slot != null && slot.center.dx < subMedia.size.width / 2;
+                return Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    insets.left + 12,
+                    subMedia.padding.top + 12,
+                    insets.right + 12,
+                    subMedia.padding.bottom + (slot != null ? 12 : 72),
                   ),
-                ),
-              ),
+                  child: Align(
+                    alignment: slotOnLeft
+                        ? Alignment.bottomLeft
+                        : Alignment.bottomRight,
+                    child: _buildPanel(subContext),
+                  ),
+                );
+              },
             ),
           ),
         ),
       ],
+    );
+  }
+
+  static double _nearestOpacityPreset(double value) {
+    const presets = [.45, .68, .9];
+    var best = presets.first;
+    var bestDelta = (value - best).abs();
+    for (final preset in presets.skip(1)) {
+      final delta = (value - preset).abs();
+      if (delta < bestDelta) {
+        best = preset;
+        bestDelta = delta;
+      }
+    }
+    return best;
+  }
+
+  Widget _buildPanel(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      elevation: 8,
+      color: colors.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 292,
+          maxHeight: MediaQuery.sizeOf(context).height * .72,
+        ),
+        child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('阅读设置', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 14),
+                Text('背景', style: Theme.of(context).textTheme.labelLarge),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 7,
+                  runSpacing: 4,
+                  children: [
+                    for (final option in WenkuEpubPalette.values)
+                      ChoiceChip(
+                        key: ValueKey('wenku-reader-palette-${option.name}'),
+                        label: Text(option.label),
+                        selected: palette == option,
+                        onSelected: (_) => onPaletteSelected(option),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text('日文原文', style: Theme.of(context).textTheme.labelLarge),
+                const SizedBox(height: 8),
+                SegmentedButton<double>(
+                  key: const ValueKey('wenku-reader-japanese-opacity'),
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: .45, label: Text('弱')),
+                    ButtonSegment(value: .68, label: Text('标准')),
+                    ButtonSegment(value: .9, label: Text('清晰')),
+                  ],
+                  selected: {_nearestOpacityPreset(japaneseOpacity)},
+                  onSelectionChanged: (value) =>
+                      onJapaneseOpacitySelected(value.single),
+                ),
+                const SizedBox(height: 12),
+                const Divider(),
+                Text('字号', style: Theme.of(context).textTheme.labelLarge),
+                for (final option in const <(double, String)>[
+                  (15, '小字号'),
+                  (18, '标准字号'),
+                  (22, '大字号'),
+                  (26, '特大字号'),
+                ])
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      currentFontSize == option.$1
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                      size: 20,
+                    ),
+                    title: Text(option.$2),
+                    onTap: () => onFontSizeSelected(option.$1),
+                  ),
+              ],
+            ),
+          ),
+      ),
     );
   }
 }

@@ -75,7 +75,7 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   Future<void> _export() => _run('正在准备备份…', () async {
-    var backup = widget.repository.exportBackup(
+    var backup = await widget.repository.exportBackupAsync(
       includeContent: _includeContent,
     );
     if (widget.wenkuStore != null) {
@@ -103,7 +103,8 @@ class _BackupScreenState extends State<BackupScreen> {
     }
     await widget.wenkuStore?.validateBackupEntries(backup.wenku);
     if (!mounted) return;
-    final preview = widget.repository.previewBackup(backup);
+    final preview = await widget.repository.previewBackupAsync(backup);
+    if (!mounted) return;
     setState(() {
       _preview = preview;
       _choices.clear();
@@ -125,6 +126,7 @@ class _BackupScreenState extends State<BackupScreen> {
             backup.wenku,
             mergeDatabase,
           );
+    if (!mounted) return;
     setState(() {
       _preview = null;
       _status =

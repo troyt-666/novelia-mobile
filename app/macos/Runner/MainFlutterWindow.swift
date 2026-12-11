@@ -114,7 +114,11 @@ class MainFlutterWindow: NSWindow {
         result(FlutterMethodNotImplemented)
         return
       }
-      self?.updaterController.checkForUpdates(nil)
+      guard let self = self else {
+        result(false)
+        return
+      }
+      self.updaterController.checkForUpdates(nil)
       result(true)
     }
     appUpdateInstallerChannel = updateChannel
@@ -151,17 +155,43 @@ class MainFlutterWindow: NSWindow {
   private static let accountSessionKey =
     "io.github.troyt666.jfzreader.account.session-v1"
 
+  private static func streamCopyBackup(from source: URL, to destination: URL, maxBytes: Int) throws {
+    let input = try FileHandle(forReadingFrom: source)
+    defer { try? input.close() }
+    FileManager.default.createFile(atPath: destination.path, contents: nil)
+    let output = try FileHandle(forWritingTo: destination)
+    defer { try? output.close() }
+    var total = 0
+    while true {
+      let chunk: Data? = try autoreleasepool {
+        if #available(macOS 10.15.4, *) {
+          return try input.read(upToCount: 64 * 1024)
+        } else {
+          let data = input.readData(ofLength: 64 * 1024)
+          return data.isEmpty ? nil : data
+        }
+      }
+      guard let data = chunk, !data.isEmpty else { break }
+      total += data.count
+      guard total <= maxBytes else { throw CocoaError(.fileReadTooLarge) }
+      if #available(macOS 10.15.4, *) {
+        try output.write(contentsOf: data)
+      } else {
+        output.write(data)
+      }
+    }
+  }
+
   private func transferBackup(from source: URL, to destination: URL, importing: Bool, result: @escaping FlutterResult) {
     DispatchQueue.global(qos: .userInitiated).async {
       let selected = importing ? source : destination
       let scoped = selected.startAccessingSecurityScopedResource()
       defer { if scoped { selected.stopAccessingSecurityScopedResource() } }
       do {
-        let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max
-        guard size <= 128 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-        let data = try Data(contentsOf: source, options: .mappedIfSafe)
-        guard data.count <= 128 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-        try data.write(to: destination, options: .atomic)
+        let maxBytes = 128 * 1024 * 1024
+        let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size <= maxBytes else { throw CocoaError(.fileReadTooLarge) }
+        try Self.streamCopyBackup(from: source, to: destination, maxBytes: maxBytes)
         DispatchQueue.main.async {
           self.backupPickerOpen = false
           result(importing ? destination.path as Any : true)
@@ -176,6 +206,10 @@ class MainFlutterWindow: NSWindow {
     }
   }
 
+  // Note: Ad-hoc signed macOS releases (`CODE_SIGN_IDENTITY = "-"`) trigger
+  // repeated Keychain prompts on every update; UserDefaults is intentionally
+  // used here (verified by release_configuration_test.dart) until signed with
+  // a stable Developer ID certificate.
   private static func readAccountSession() -> String? {
     return UserDefaults.standard.string(forKey: accountSessionKey)
   }

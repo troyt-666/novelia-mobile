@@ -25,9 +25,9 @@ import shutil
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-DEFAULT_ADB = "/Users/tianqitang/Library/Android/sdk/platform-tools/adb"
 PACKAGE = "com.example.novelia"
 STATE_NAME = "extraction-state.json"
 
@@ -39,7 +39,17 @@ class ExtractionError(Exception):
 def find_adb(explicit: str | None) -> str:
     if explicit:
         return explicit
-    return shutil.which("adb") or (DEFAULT_ADB if os.path.exists(DEFAULT_ADB) else "adb")
+    env_sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    candidates = [
+        shutil.which("adb"),
+        str(Path(env_sdk) / "platform-tools" / "adb") if env_sdk else None,
+        str(Path.home() / "Library" / "Android" / "sdk" / "platform-tools" / "adb"),
+        str(Path.home() / "Android" / "Sdk" / "platform-tools" / "adb"),
+    ]
+    for candidate in candidates:
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return "adb"
 
 
 class Adb:
@@ -55,16 +65,34 @@ class Adb:
         )
         return result.returncode, result.stdout, result.stderr
 
-    def text(self, args: list[str], timeout: int = 45) -> str:
-        return self.run(args, timeout)[1].decode("utf-8", "replace")
+    def text(self, args: list[str], timeout: int = 45, check: bool = False) -> str:
+        code, stdout, stderr = self.run(args, timeout)
+        if check and code != 0:
+            raise ExtractionError(
+                f"adb {' '.join(args)} failed (exit {code}): "
+                f"{stderr.decode('utf-8', 'replace').strip()}"
+            )
+        return stdout.decode("utf-8", "replace")
 
     def dump(self) -> str:
-        self.text(["shell", "uiautomator", "dump", "/sdcard/nv_extract.xml"])
-        return self.text(["exec-out", "cat", "/sdcard/nv_extract.xml"])
+        out = self.text(
+            ["shell", "uiautomator", "dump", "/sdcard/nv_extract.xml"],
+            check=True,
+        )
+        if "ERROR:" in out:
+            raise ExtractionError(f"uiautomator dump failed: {out.strip()}")
+        return self.text(["exec-out", "cat", "/sdcard/nv_extract.xml"], check=True)
 
 
 def devices(adb: str) -> list[str]:
-    result = subprocess.run([adb, "devices"], capture_output=True, text=True)
+    result = subprocess.run(
+        [adb, "devices"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if result.returncode != 0:
+        raise ExtractionError(f"adb devices failed: {result.stderr.strip()}")
     found = []
     for line in result.stdout.splitlines()[1:]:
         parts = line.split()
@@ -79,15 +107,18 @@ def package_version(adb: Adb) -> str | None:
     return match.group(1) if match else None
 
 
-def node_attributes(tag: str) -> dict[str, str]:
-    return dict(re.findall(r'([A-Za-z_:][\w:.-]*)="([^"]*)"', tag))
-
-
-def parse_nodes(xml: str) -> list[dict]:
+def parse_nodes(xml_text: str) -> list[dict]:
     result = []
-    for match in re.finditer(r"<node\b[^>]*>", xml):
-        attributes = node_attributes(match.group(0))
-        bounds = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", attributes.get("bounds", ""))
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return result
+    for elem in root.iter("node"):
+        attributes = dict(elem.attrib)
+        bounds = re.match(
+            r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",
+            attributes.get("bounds", ""),
+        )
         if not bounds:
             continue
         attributes["desc"] = html.unescape(attributes.get("content-desc", ""))

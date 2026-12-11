@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -10,15 +11,17 @@ import 'wenku_epub_document.dart';
 /// Embed external illustrations in the publication itself. Data URIs also work
 /// in inline styles and SVG image elements without inventing manifest paths.
 class WenkuEpubImages {
-  WenkuEpubImages(Uint8List bytes) {
+  WenkuEpubImages(Uint8List bytes) : _sourceBytes = bytes {
     // Apply the reader's entry-count, expanded-size and path validation first.
     WenkuEpubDocument.parse(bytes);
     _archive = ZipDecoder().decodeBytes(bytes, verify: true);
     for (final file in _archive) {
       if (!file.isFile) continue;
+      final content = file.content;
+      _expandedBytes += content.length;
       final lower = file.name.toLowerCase();
       if (lower.endsWith('.css')) {
-        _css[file.name] = utf8.decode(file.content);
+        _css[file.name] = utf8.decode(content, allowMalformed: true);
         _collectCss(_css[file.name]!);
       } else if (const [
         '.xhtml',
@@ -26,7 +29,15 @@ class WenkuEpubImages {
         '.htm',
         '.svg',
       ].any(lower.endsWith)) {
-        final document = XmlDocument.parse(utf8.decode(file.content));
+        final XmlDocument document;
+        try {
+          document = XmlDocument.parse(
+            utf8.decode(content, allowMalformed: true),
+          );
+        } on XmlException {
+          // Skip non-XML HTML fragments rather than failing the whole EPUB.
+          continue;
+        }
         _documents[file.name] = document;
         for (final element in document.descendants.whereType<XmlElement>()) {
           final name = element.name.local.toLowerCase();
@@ -51,7 +62,9 @@ class WenkuEpubImages {
     }
   }
 
+  final Uint8List _sourceBytes;
   late final Archive _archive;
+  int _expandedBytes = 0;
   final _documents = <String, XmlDocument>{};
   final _css = <String, String>{};
   final _urls = <String, Uri>{};
@@ -113,7 +126,7 @@ class WenkuEpubImages {
   }) async {
     final replacements = <String, String>{};
     final fetched = <Uri, String>{};
-    var expanded = _archive.files.fold<int>(0, (n, f) => n + f.size);
+    var expanded = _expandedBytes;
     for (final entry in _urls.entries) {
       checkCancelled?.call();
       try {
@@ -127,59 +140,102 @@ class WenkuEpubImages {
         if (expanded > WenkuEpubDocument.maximumExpandedBytes) break;
         replacements[entry.key] = data;
       } on Object {
-        // Keep downloaded text and successful images. Retry only missing URLs.
-        break;
+        // Keep downloaded text and successful images; continue trying other
+        // images so one broken URL does not starve the remaining illustrations.
+        continue;
       }
     }
     checkCancelled?.call();
+    if (replacements.isEmpty) {
+      return (bytes: _sourceBytes, missing: _urls.length);
+    }
+    final sourceBytes = _sourceBytes;
+    final bytes = await Isolate.run(
+      () => _repackWithReplacements(sourceBytes, replacements),
+    );
+    return (bytes: bytes, missing: _urls.length - replacements.length);
+  }
+
+  static Uint8List _repackWithReplacements(
+    Uint8List sourceBytes,
+    Map<String, String> replacements,
+  ) {
+    final archive = ZipDecoder().decodeBytes(sourceBytes, verify: true);
     String css(String value) => value.replaceAllMapped(_cssUrl, (match) {
       final replacement = replacements[match.group(2)];
       return replacement == null ? match.group(0)! : 'url("$replacement")';
     });
-    for (final doc in _documents.values) {
-      for (final element in doc.descendants.whereType<XmlElement>().toList()) {
-        for (final attr in element.attributes) {
-          if (attr.name.local == 'style') {
-            attr.value = css(attr.value);
-          } else if (attr.name.local == 'srcset') {
-            attr.value = [
-              for (final candidate in _srcset(attr.value))
-                '${replacements[candidate.$1] ?? candidate.$1} ${candidate.$2}'
-                    .trim(),
-            ].join(', ');
-          } else if (replacements.containsKey(attr.value) &&
-              ((element.name.local == 'img' && attr.name.local == 'src') ||
-                  (element.name.local == 'image' &&
-                      attr.name.local == 'href') ||
-                  attr.name.local == 'poster' ||
-                  (element.name.local == 'object' &&
-                      attr.name.local == 'data'))) {
-            attr.value = replacements[attr.value]!;
+    final output = Archive();
+    ArchiveFile? mimetypeFile;
+    final pendingFiles = <ArchiveFile>[];
+    for (final file in archive) {
+      if (!file.isFile) {
+        pendingFiles.add(file);
+        continue;
+      }
+      final lower = file.name.toLowerCase();
+      if (file.name == 'mimetype') {
+        final content = file.content;
+        mimetypeFile = ArchiveFile.noCompress(file.name, content.length, content);
+        continue;
+      }
+      if (lower.endsWith('.css')) {
+        final rewritten = css(utf8.decode(file.content, allowMalformed: true));
+        pendingFiles.add(ArchiveFile.string(file.name, rewritten));
+      } else if (const [
+        '.xhtml',
+        '.html',
+        '.htm',
+        '.svg',
+      ].any(lower.endsWith)) {
+        XmlDocument? document;
+        try {
+          document = XmlDocument.parse(
+            utf8.decode(file.content, allowMalformed: true),
+          );
+        } on XmlException {
+          pendingFiles.add(file);
+          continue;
+        }
+        for (final element in document.descendants.whereType<XmlElement>().toList()) {
+          final elemName = element.name.local.toLowerCase();
+          for (final attr in element.attributes) {
+            final attrName = attr.name.local.toLowerCase();
+            if (attrName == 'style') {
+              attr.value = css(attr.value);
+            } else if (attrName == 'srcset') {
+              attr.value = [
+                for (final candidate in _srcset(attr.value))
+                  '${replacements[candidate.$1] ?? candidate.$1} ${candidate.$2}'
+                      .trim(),
+              ].join(', ');
+            } else if (replacements.containsKey(attr.value) &&
+                ((elemName == 'img' && attrName == 'src') ||
+                    (elemName == 'image' && attrName == 'href') ||
+                    attrName == 'poster' ||
+                    (elemName == 'object' && attrName == 'data'))) {
+              attr.value = replacements[attr.value]!;
+            }
+          }
+          if (elemName == 'style') {
+            final rewritten = css(element.innerText);
+            element.children
+              ..clear()
+              ..add(XmlText(rewritten));
           }
         }
-        if (element.name.local == 'style') {
-          final rewritten = css(element.innerText);
-          element.children
-            ..clear()
-            ..add(XmlText(rewritten));
-        }
+        pendingFiles.add(ArchiveFile.string(file.name, document.toXmlString()));
+      } else {
+        pendingFiles.add(file);
       }
     }
-    final output = Archive();
-    for (final file in _archive) {
-      final document = _documents[file.name];
-      final stylesheet = _css[file.name];
-      output.addFile(
-        document != null
-            ? ArchiveFile.string(file.name, document.toXmlString())
-            : stylesheet != null
-            ? ArchiveFile.string(file.name, css(stylesheet))
-            : file,
-      );
+    if (mimetypeFile != null) output.addFile(mimetypeFile);
+    for (final file in pendingFiles) {
+      output.addFile(file);
     }
     final bytes = Uint8List.fromList(ZipEncoder().encode(output));
     WenkuEpubDocument.parse(bytes);
-    return (bytes: bytes, missing: _urls.length - replacements.length);
+    return bytes;
   }
 
   static String _mime(Uint8List bytes) {

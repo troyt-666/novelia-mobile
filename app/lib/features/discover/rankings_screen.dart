@@ -376,7 +376,7 @@ class _RankingsScreenState extends State<RankingsScreen> {
                                 _RankingDropdown<String>(
                                   key: const ValueKey('ranking-genre-filter'),
                                   label: '类型',
-                                  value: _genre,
+                                  value: _genres.contains(_genre) ? _genre : null,
                                   allLabel: '全部类型',
                                   values: _genres,
                                   itemLabel: (value) => value,

@@ -298,8 +298,15 @@ class _ReaderBottomChromeState extends State<ReaderBottomChrome> {
                                                 'reader-chapter-scrubber',
                                               ),
                                               value:
-                                                  _previewIndex ??
-                                                  widget.activeChapterIndex
+                                                  (_previewIndex ??
+                                                          _displayIndex
+                                                              .toDouble())
+                                                      .clamp(
+                                                        0.0,
+                                                        (widget.catalog.length -
+                                                                1)
+                                                            .toDouble(),
+                                                      )
                                                       .toDouble(),
                                               min: 0,
                                               max: (widget.catalog.length - 1)
@@ -471,21 +478,49 @@ class ReaderChapterCatalogSheet extends StatefulWidget {
 }
 
 class _ChapterCatalogSheetState extends State<ReaderChapterCatalogSheet> {
-  late final List<ReadingPosition> _bookmarks;
+  static final _whitespace = RegExp(r'\s+');
+  late List<ReadingPosition> _bookmarks;
   late List<({String? title, ReaderChapterCatalogEntry? chapter})> _catalogRows;
+  late List<
+    ({
+      ReadingPosition position,
+      ReaderChapterCatalogEntry chapter,
+      String excerpt,
+    })
+  >
+  _bookmarkRows;
 
   @override
   void initState() {
     super.initState();
     _bookmarks = List.of(widget.bookmarks);
     _catalogRows = _buildRows();
+    _bookmarkRows = _buildBookmarkRows();
   }
 
   @override
   void didUpdateWidget(covariant ReaderChapterCatalogSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.catalog, widget.catalog)) {
+    final catalogChanged = !identical(oldWidget.catalog, widget.catalog);
+    final bookmarksChanged = !identical(oldWidget.bookmarks, widget.bookmarks);
+    final chaptersChanged = !identical(
+      oldWidget.loadedChapters,
+      widget.loadedChapters,
+    );
+    final sourceChanged =
+        oldWidget.settings.translationSource !=
+        widget.settings.translationSource;
+    if (catalogChanged) {
       _catalogRows = _buildRows();
+    }
+    if (bookmarksChanged) {
+      _bookmarks = List.of(widget.bookmarks);
+    }
+    if (catalogChanged ||
+        bookmarksChanged ||
+        chaptersChanged ||
+        sourceChanged) {
+      _bookmarkRows = _buildBookmarkRows();
     }
   }
 
@@ -521,7 +556,7 @@ class _ChapterCatalogSheetState extends State<ReaderChapterCatalogSheet> {
       String excerpt,
     })
   >
-  get _bookmarkRows {
+  _buildBookmarkRows() {
     if (_bookmarks.isEmpty) return const [];
     final chaptersById = {
       for (final chapter in widget.loadedChapters) chapter.id: chapter,
@@ -553,10 +588,7 @@ class _ChapterCatalogSheetState extends State<ReaderChapterCatalogSheet> {
             TranslationState.complete
         ? block.translationFor(widget.settings.translationSource)
         : null;
-    final text = (translation ?? block.japanese).replaceAll(
-      RegExp(r'\s+'),
-      ' ',
-    );
+    final text = (translation ?? block.japanese).replaceAll(_whitespace, ' ');
     return text.length <= 72 ? text : '${text.substring(0, 72)}…';
   }
 
@@ -690,6 +722,7 @@ class _ChapterCatalogSheetState extends State<ReaderChapterCatalogSheet> {
                                           position.blockId ==
                                           bookmark.position.blockId,
                                     );
+                                    _bookmarkRows = _buildBookmarkRows();
                                   });
                                   widget.onBookmarkRemoved(bookmark.position);
                                 },

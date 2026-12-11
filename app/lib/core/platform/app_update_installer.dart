@@ -200,33 +200,52 @@ class AndroidAppUpdateInstaller implements AppUpdateInstaller {
   }
 
   static Stream<List<int>> _downloadArtifact(Uri uri, int expectedSize) async* {
-    final client = HttpClient()..userAgent = 'JFZ-Reader-In-App-Updater/1';
+    if (uri.scheme != 'https') {
+      throw const FormatException('The APK download must use HTTPS.');
+    }
+    final client = HttpClient()
+      ..userAgent = 'JFZ-Reader-In-App-Updater/1'
+      ..connectionTimeout = const Duration(seconds: 15);
     try {
-      final request = await client
-          .getUrl(uri)
-          .timeout(const Duration(seconds: 15));
-      request.headers.set(
-        HttpHeaders.acceptHeader,
-        'application/vnd.android.package-archive',
-      );
-      final response = await request.close().timeout(
-        const Duration(seconds: 20),
-      );
+      var currentUri = uri;
+      late HttpClientResponse response;
+      for (var hops = 0; ; hops++) {
+        final request = await client
+            .getUrl(currentUri)
+            .timeout(const Duration(seconds: 15));
+        request.followRedirects = false;
+        request.headers.set(
+          HttpHeaders.acceptHeader,
+          'application/vnd.android.package-archive',
+        );
+        response = await request.close().timeout(const Duration(seconds: 20));
+        if (response.isRedirect && hops < 5) {
+          final location = response.headers.value(HttpHeaders.locationHeader);
+          await response.drain<void>().catchError((_) {});
+          if (location == null || location.trim().isEmpty) {
+            throw const FormatException('APK redirect lacked a Location.');
+          }
+          final next = currentUri.resolve(location);
+          if (next.scheme != 'https') {
+            throw const FormatException(
+              'The APK download redirected away from HTTPS.',
+            );
+          }
+          currentUri = next;
+          continue;
+        }
+        break;
+      }
       if (response.statusCode != HttpStatus.ok) {
+        await response.drain<void>().catchError((_) {});
         throw HttpException(
           'APK download returned HTTP ${response.statusCode}.',
-          uri: uri,
-        );
-      }
-      if (response.redirects.any(
-        (redirect) => redirect.location.scheme != 'https',
-      )) {
-        throw const FormatException(
-          'The APK download redirected away from HTTPS.',
+          uri: currentUri,
         );
       }
       final declaredLength = response.contentLength;
       if (declaredLength >= 0 && declaredLength != expectedSize) {
+        await response.drain<void>().catchError((_) {});
         throw const FormatException(
           'The APK download size does not match the feed.',
         );

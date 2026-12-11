@@ -23,8 +23,18 @@ class ReaderProgressWriter {
   Timer? _idle;
   Timer? _deadline;
 
+  void _flushPriorNovel(String nextNovelId) {
+    if (_pending == null || _pending!.novelId == nextNovelId) return;
+    try {
+      flush();
+    } catch (error, stack) {
+      _pending = null;
+      onError(error, stack);
+    }
+  }
+
   void schedule(LocalReadingProgress progress) {
-    if (_pending != null && _pending!.novelId != progress.novelId) flush();
+    _flushPriorNovel(progress.novelId);
     _pending = progress;
     _pendingIsExit = false;
     _idle?.cancel();
@@ -61,19 +71,26 @@ class ReaderProgressWriter {
   }
 
   void saveNow(LocalReadingProgress progress) {
-    if (_pending != null && _pending!.novelId != progress.novelId) flush();
+    _flushPriorNovel(progress.novelId);
     _pending = progress;
     _pendingIsExit = false;
     flush();
   }
 
   void finish(LocalReadingProgress progress) {
-    if (_pending != null && _pending!.novelId != progress.novelId) flush();
+    _flushPriorNovel(progress.novelId);
     // No delayed reader-route write may run after navigation back to the shelf.
     _pending = progress;
     _pendingIsExit = true;
     flush();
   }
 
-  void dispose() => flush();
+  void dispose() {
+    try {
+      flush();
+    } catch (error, stack) {
+      _pending = null;
+      onError(error, stack);
+    }
+  }
 }

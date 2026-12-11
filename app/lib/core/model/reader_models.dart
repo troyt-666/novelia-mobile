@@ -117,6 +117,51 @@ class ReaderSettings {
       oneHandedMode: oneHandedMode ?? this.oneHandedMode,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReaderSettings &&
+          readingMode == other.readingMode &&
+          translationSource == other.translationSource &&
+          layoutMode == other.layoutMode &&
+          palette == other.palette &&
+          fontFamily == other.fontFamily &&
+          bodyBold == other.bodyBold &&
+          chineseFontSize == other.chineseFontSize &&
+          japaneseFontSize == other.japaneseFontSize &&
+          lineHeight == other.lineHeight &&
+          paragraphSpacing == other.paragraphSpacing &&
+          japaneseOpacity == other.japaneseOpacity &&
+          pageMargin == other.pageMargin &&
+          readingWidth == other.readingWidth &&
+          columnLayout == other.columnLayout &&
+          orientationPreference == other.orientationPreference &&
+          textSelectionEnabled == other.textSelectionEnabled &&
+          tapPageTurnEnabled == other.tapPageTurnEnabled &&
+          oneHandedMode == other.oneHandedMode;
+
+  @override
+  int get hashCode => Object.hash(
+    readingMode,
+    translationSource,
+    layoutMode,
+    palette,
+    fontFamily,
+    bodyBold,
+    chineseFontSize,
+    japaneseFontSize,
+    lineHeight,
+    paragraphSpacing,
+    japaneseOpacity,
+    pageMargin,
+    readingWidth,
+    columnLayout,
+    orientationPreference,
+    textSelectionEnabled,
+    tapPageTurnEnabled,
+    oneHandedMode,
+  );
 }
 
 @immutable

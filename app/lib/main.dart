@@ -126,6 +126,7 @@ Future<void> main() async {
             : null,
         closeRepositoryOnDispose: true,
         onRuntimeDispose: () {
+          accountSessionController.dispose();
           gateway.close();
           authGateway.close();
           accountGateway.close();
@@ -982,7 +983,7 @@ class _NoveliaReaderAppState extends State<NoveliaReaderApp>
         for (final intentId in existingIntentIds) {
           final intent = _repository.intentById(intentId)!;
           if (!intent.enabled) _repository.resumeIntent(intentId, now);
-          await _synchronizeIntent(intentId, retryFailures: true);
+          unawaited(_synchronizeIntent(intentId, retryFailures: true));
         }
         break;
       case DownloadManagementAction.remove:
@@ -1001,6 +1002,9 @@ class _NoveliaReaderAppState extends State<NoveliaReaderApp>
         .where((candidate) => candidate.groupKey == download.groupKey)
         .firstOrNull;
   }
+
+  Future<AppUpdateCheck> _checkForUpdate() =>
+      widget.updateChecker!.check(widget.appVersion);
 
   Future<LocalLibrarySnapshot> _loadLibrarySnapshot() {
     final loader = widget.librarySnapshotLoader;
@@ -1182,7 +1186,7 @@ class _NoveliaReaderAppState extends State<NoveliaReaderApp>
                 ),
           onCheckForUpdate: widget.updateChecker == null
               ? null
-              : () => widget.updateChecker!.check(widget.appVersion),
+              : _checkForUpdate,
           updateInstaller: widget.updateInstaller,
           onOpenUpdateLink: widget.externalLinkLauncher?.open,
           onFavoriteToFolderRequested: widget.accountGateway == null

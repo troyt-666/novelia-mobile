@@ -33,6 +33,60 @@ void main() {
     expect(html, isNot(contains('onload=')));
   });
 
+  test('sanitizes uppercase scripts, CDATA breakouts, meta refresh, and uses nonce CSP', () {
+    final archive = Archive()
+      ..addFile(
+        ArchiveFile.noCompress(
+          'mimetype',
+          'application/epub+zip'.length,
+          'application/epub+zip'.codeUnits,
+        ),
+      )
+      ..addFile(
+        ArchiveFile.string('META-INF/container.xml', '''<?xml version="1.0"?>
+<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+  <rootfiles><rootfile full-path="OEBPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>'''),
+      )
+      ..addFile(
+        ArchiveFile.string(
+          'OEBPS/package.opf',
+          '''<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>XSS测试</dc:title></metadata>
+  <manifest>
+    <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="chapter"/></spine>
+</package>''',
+        ),
+      )
+      ..addFile(
+        ArchiveFile.string(
+          'OEBPS/chapter.xhtml',
+          '''<html xmlns="http://www.w3.org/1999/xhtml"><head><!-- </head> --><meta http-equiv="refresh" content="0;url=data:text/html,evil"/><SCRIPT>evil1()</SCRIPT><style><![CDATA[</style><script>evil2()</script>]]></style></head><body><a href="javascript:evil3()">link</a><iframe srcdoc="&lt;script&gt;evil4()&lt;/script&gt;"></iframe><p>安全正文</p></body></html>''',
+        ),
+      );
+    final document = WenkuEpubDocument.parse(
+      Uint8List.fromList(ZipEncoder().encode(archive)),
+    );
+    final html = document.htmlForSpine(
+      0,
+      dark: false,
+      fontSize: 18,
+      japaneseFirst: true,
+    );
+    expect(html, contains('安全正文'));
+    expect(html, contains("script-src 'nonce-"));
+    expect(html, isNot(contains("script-src 'unsafe-inline'")));
+    expect(html, isNot(contains('evil1')));
+    expect(html, isNot(contains('evil2')));
+    expect(html, isNot(contains('evil3')));
+    expect(html, isNot(contains('evil4')));
+    expect(html, isNot(contains('http-equiv="refresh"')));
+    expect(html, isNot(contains('<!--')));
+  });
+
   test('publication CSS cannot create another script element', () {
     final document = WenkuEpubDocument.parse(
       _fixtureEpub(css: '</style><script>attack()</script>'),

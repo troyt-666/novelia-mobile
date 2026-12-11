@@ -243,6 +243,44 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(backup["tables"]["download_intents"][0]["translation_source"], "gpt")
         self.assertIn("selected", result.stdout + report["backup"])
 
+    def test_none_scope_omits_intents_and_zero_chapters_not_complete(self) -> None:
+        self.assertFalse(bb.is_complete({"cached_chapters": 0, "total_chapters": 0}))
+        data = extraction(
+            [
+                {"id": "syosetu/n0000zz", "title": "零章", "done": 0, "total": 5, "percent": 0},
+            ]
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            source = directory / "state.json"
+            source.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "build_backup.py"),
+                    "--input",
+                    str(source),
+                    "--output-dir",
+                    str(directory / "out"),
+                    "--scope",
+                    "none",
+                    "--source",
+                    "sakura",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            report = json.loads((directory / "out" / "migration-report.json").read_text())
+            backup = json.loads(
+                gzip.decompress((directory / "out" / "legacy-novelia-metadata.jfzbackup").read_bytes())
+            )
+            partial_csv = (directory / "out" / "partial_cache.csv").read_text(encoding="utf-8-sig")
+        self.assertIsNone(report["translationSource"])
+        self.assertEqual(backup["tables"]["download_intents"], [])
+        self.assertEqual(len(backup["tables"]["cached_novels"]), 1)
+        self.assertIn(",0,5,0,", partial_csv)
+
 
 if __name__ == "__main__":
     unittest.main()

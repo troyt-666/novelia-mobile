@@ -175,7 +175,11 @@ class HttpNoveliaWenkuGateway implements NoveliaWenkuGateway {
   }) : baseUri = baseUri ?? Uri.parse('https://n.novelia.cc/api/'),
        commentsBaseUri = commentsBaseUri ?? noveliaCommentsBaseUri,
        _client = client ?? HttpClient(),
-       _ownsClient = client == null;
+       _ownsClient = client == null {
+    if (_ownsClient) {
+      _client.connectionTimeout = requestTimeout;
+    }
+  }
 
   final Uri baseUri;
   final Uri commentsBaseUri;
@@ -206,6 +210,7 @@ class HttpNoveliaWenkuGateway implements NoveliaWenkuGateway {
     await _getJson(
       commentsBaseUri.resolve(_segment('wenku-$novelId')).toString(),
       query: {'page': '${page + 1}', 'page_size': '$pageSize'},
+      allowAnonymousFallback: true,
     ),
     pageSize: pageSize,
   );
@@ -315,13 +320,18 @@ class HttpNoveliaWenkuGateway implements NoveliaWenkuGateway {
   Future<Object?> _getJson(
     String relativePath, {
     Map<String, String>? query,
+    bool allowAnonymousFallback = false,
   }) async {
     final resolved = baseUri.resolve(relativePath);
     final uri = query == null
         ? resolved
         : resolved.replace(queryParameters: query);
     try {
-      final response = await _open(uri, accept: ContentType.json.mimeType);
+      final response = await _open(
+        uri,
+        accept: ContentType.json.mimeType,
+        allowAnonymousFallback: allowAnonymousFallback,
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
         await response.drain<void>();
         throw _statusFailure(response.statusCode);
@@ -364,6 +374,7 @@ class HttpNoveliaWenkuGateway implements NoveliaWenkuGateway {
     Uri uri, {
     required String accept,
     WenkuEpubDownloadCancellationToken? cancellationToken,
+    bool allowAnonymousFallback = false,
   }) async {
     final token = await accessTokenProvider?.call(forceRefresh: false);
     var response = await _sendGet(
@@ -376,7 +387,13 @@ class HttpNoveliaWenkuGateway implements NoveliaWenkuGateway {
         token != null &&
         token.trim().isNotEmpty &&
         accessTokenProvider != null) {
-      final refreshed = await accessTokenProvider!(forceRefresh: true);
+      String? refreshed;
+      try {
+        refreshed = await accessTokenProvider!(forceRefresh: true);
+      } on Object {
+        await response.drain<void>().catchError((_) {});
+        rethrow;
+      }
       if (refreshed != null && refreshed.trim().isNotEmpty) {
         await response.drain<void>().timeout(requestTimeout);
         response = await _sendGet(
@@ -385,7 +402,27 @@ class HttpNoveliaWenkuGateway implements NoveliaWenkuGateway {
           token: refreshed,
           cancellationToken: cancellationToken,
         );
+      } else if (allowAnonymousFallback) {
+        await response.drain<void>().timeout(requestTimeout);
+        response = await _sendGet(
+          uri,
+          accept: accept,
+          token: null,
+          cancellationToken: cancellationToken,
+        );
       }
+    }
+    if (response.statusCode == HttpStatus.unauthorized &&
+        allowAnonymousFallback &&
+        token != null &&
+        token.trim().isNotEmpty) {
+      await response.drain<void>().timeout(requestTimeout);
+      response = await _sendGet(
+        uri,
+        accept: accept,
+        token: null,
+        cancellationToken: cancellationToken,
+      );
     }
     return response;
   }
@@ -404,7 +441,10 @@ class HttpNoveliaWenkuGateway implements NoveliaWenkuGateway {
     }
     cancellationToken?.throwIfCancelled();
     final request = await _client.getUrl(uri).timeout(requestTimeout);
-    cancellationToken?.throwIfCancelled();
+    if (cancellationToken?.isCancelled == true) {
+      request.abort(const WenkuEpubDownloadCancelledException());
+      throw const WenkuEpubDownloadCancelledException();
+    }
     pinNoveliaHttpRequest(request);
     request.headers.set(HttpHeaders.acceptHeader, accept);
     if (token != null && token.trim().isNotEmpty) {
@@ -415,6 +455,9 @@ class HttpNoveliaWenkuGateway implements NoveliaWenkuGateway {
     );
     try {
       return await request.close().timeout(requestTimeout);
+    } on TimeoutException {
+      request.abort();
+      rethrow;
     } finally {
       removeCancellationListener?.call();
     }

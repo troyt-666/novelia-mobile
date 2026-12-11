@@ -43,21 +43,46 @@ class ReaderPagination {
     return selected.pageIndex;
   }
 
+  static const _maxMeasureCacheEntries = 4096;
+  static final Map<Object, double> _measureCache = <Object, double>{};
+
   double _measureTextHeight(
     String text,
     TextStyle style,
     double width, {
     Locale? locale,
   }) {
+    final effectiveStyle = baseTextStyle.merge(style);
+    final effectiveWidth = math.max(1.0, width);
+    final cacheKey = (
+      text,
+      effectiveStyle.fontFamily,
+      effectiveStyle.fontSize,
+      effectiveStyle.fontWeight,
+      effectiveStyle.height,
+      effectiveStyle.letterSpacing,
+      locale,
+      effectiveWidth,
+      textScaler,
+    );
+    final cached = _measureCache.remove(cacheKey);
+    if (cached != null) {
+      _measureCache[cacheKey] = cached;
+      return cached;
+    }
     // Text('') still lays out one empty line in the rendered block.
     final painter = TextPainter(
-      text: TextSpan(text: text, style: baseTextStyle.merge(style)),
+      text: TextSpan(text: text, style: effectiveStyle),
       textDirection: TextDirection.ltr,
       textScaler: textScaler,
       locale: locale,
-    )..layout(maxWidth: math.max(1, width));
+    )..layout(maxWidth: effectiveWidth);
     final height = painter.height;
     painter.dispose();
+    _measureCache[cacheKey] = height;
+    if (_measureCache.length > _maxMeasureCacheEntries) {
+      _measureCache.remove(_measureCache.keys.first);
+    }
     return height;
   }
 
@@ -476,6 +501,65 @@ class ReaderPagination {
     if (text.isEmpty ||
         _measureTextHeight(text, style, width, locale: locale) <= maxHeight) {
       return text;
+    }
+    final effectiveWidth = math.max(1.0, width);
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: baseTextStyle.merge(style)),
+      textDirection: TextDirection.ltr,
+      textScaler: textScaler,
+      locale: locale,
+    )..layout(maxWidth: effectiveWidth);
+    var estimatedEnd = 0;
+    try {
+      final metrics = painter.computeLineMetrics();
+      var accumulated = 0.0;
+      var lastFittingLineY = -1.0;
+      for (final line in metrics) {
+        if (accumulated + line.height > maxHeight + 1e-6) break;
+        accumulated += line.height;
+        lastFittingLineY = accumulated - line.height * 0.5;
+      }
+      if (lastFittingLineY >= 0) {
+        final pos = painter.getPositionForOffset(
+          Offset(effectiveWidth, lastFittingLineY),
+        );
+        estimatedEnd = pos.offset.clamp(0, text.length);
+      }
+    } finally {
+      painter.dispose();
+    }
+    if (estimatedEnd > 0 && estimatedEnd < text.length) {
+      if (_isLowSurrogate(text.codeUnitAt(estimatedEnd)) &&
+          _isHighSurrogate(text.codeUnitAt(estimatedEnd - 1))) {
+        estimatedEnd -= 1;
+      }
+      if (estimatedEnd > 0 &&
+          _measureTextHeight(
+                text.substring(0, estimatedEnd),
+                style,
+                width,
+                locale: locale,
+              ) <=
+              maxHeight) {
+        // Verify we are tight to the line boundary before returning.
+        final nextEnd =
+            estimatedEnd +
+            (estimatedEnd + 1 < text.length &&
+                    _isHighSurrogate(text.codeUnitAt(estimatedEnd)) &&
+                    _isLowSurrogate(text.codeUnitAt(estimatedEnd + 1))
+                ? 2
+                : 1);
+        if (nextEnd > text.length ||
+            _measureTextHeight(
+                  text.substring(0, nextEnd),
+                  style,
+                  width,
+                  locale: locale,
+                ) >
+                maxHeight) {
+          return text.substring(0, estimatedEnd);
+        }
+      }
     }
     var low = 1;
     var high = text.length;

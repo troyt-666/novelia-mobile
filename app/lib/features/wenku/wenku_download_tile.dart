@@ -89,7 +89,7 @@ class _WenkuDownloadTileState extends State<WenkuDownloadTile> {
         );
       }
     }
-    widget.onChanged();
+    if (mounted) widget.onChanged();
   });
 
   @override

@@ -313,7 +313,7 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   void _applyPendingChapterUpdates() {
-    if (!mounted || _pendingChapterUpdates.isEmpty) return;
+    if (!mounted || _restoring || _pendingChapterUpdates.isEmpty) return;
     // A refresh must not cancel a drag or its ballistic continuation.
     if (_activeScrollController.hasClients &&
         _activeScrollController.position.isScrollingNotifier.value) {
@@ -324,8 +324,12 @@ class _ReaderScreenState extends State<ReaderScreen>
         ? _pageLocationToPreserve()
         : null;
     final anchor = _captureVerticalAnchor();
-    final firstId = _items.elementAtOrNull(_windowStart)?.stableId;
-    final lastId = _items.elementAtOrNull(_windowEnd - 1)?.stableId;
+    final firstId = _windowStart < _items.length
+        ? _items[_windowStart].stableId
+        : null;
+    final lastId = _windowEnd > 0 && _windowEnd <= _items.length
+        ? _items[_windowEnd - 1].stableId
+        : null;
     setState(() {
       _loadedChapters = [
         for (final chapter in _loadedChapters)
@@ -527,6 +531,8 @@ class _ReaderScreenState extends State<ReaderScreen>
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden) {
       _chromeDismissTimer?.cancel();
+      _readerPointers.clear();
+      _clearTapCandidate();
       if (!_restoring) {
         _captureAnchor(updateUi: false);
         widget.onFlushProgress?.call();
@@ -575,6 +581,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     final window = ReaderWindow.of(context);
     final geometry = (
       media.padding.horizontal,
+      media.padding.vertical,
       window?.sideSlot?.left,
       window?.fold,
     );
@@ -583,6 +590,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     if (previous == null ||
         previous == geometry ||
         _restoring ||
+        _preservingDynamicAnchor ||
         _readerIsInteracting) {
       return;
     }
@@ -725,6 +733,11 @@ class _ReaderScreenState extends State<ReaderScreen>
         setState(() => _restoring = false);
         _refreshChrome();
         _scheduleChromeDismiss();
+        if (_pendingChapterUpdates.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback(
+            (_) => _applyPendingChapterUpdates(),
+          );
+        }
       }
     });
   }
@@ -1161,8 +1174,12 @@ class _ReaderScreenState extends State<ReaderScreen>
     } else if (pageLocation == null) {
       return;
     }
-    final firstId = _items.elementAtOrNull(_windowStart)?.stableId;
-    final lastId = _items.elementAtOrNull(_windowEnd - 1)?.stableId;
+    final firstId = _windowStart < _items.length
+        ? _items[_windowStart].stableId
+        : null;
+    final lastId = _windowEnd > 0 && _windowEnd <= _items.length
+        ? _items[_windowEnd - 1].stableId
+        : null;
     setState(() {
       _preservingDynamicAnchor = true;
       if (start > 0) _beforeBoundary = ReaderBoundaryStatus.loadable;
@@ -1171,8 +1188,9 @@ class _ReaderScreenState extends State<ReaderScreen>
       }
       _loadedChapters = _loadedChapters.sublist(start, end);
       _rebuildStream();
-      _windowStart = _itemIndices[firstId] ?? 0;
-      _windowEnd = (_itemIndices[lastId] ?? (_items.length - 1)) + 1;
+      _windowStart = (_itemIndices[firstId] ?? 0).clamp(0, _items.length);
+      final rawEnd = (_itemIndices[lastId] ?? (_items.length - 1)) + 1;
+      _windowEnd = rawEnd.clamp(_windowStart, _items.length);
       _trimmedPageLocation = pageLocation;
     });
     if (verticalAnchor != null) {
@@ -1444,31 +1462,34 @@ class _ReaderScreenState extends State<ReaderScreen>
     final restore = reflow && anchor == null;
     final orientationChanged =
         settings.orientationPreference != _settings.orientationPreference;
+    final showSkeletonRestore = restore && (notify || layoutChanged);
     setState(() {
       _settings = settings;
       if (restore) {
         _waitingForUserScrollAfterJump = true;
-        _restoring = true;
+        if (showSkeletonRestore) _restoring = true;
       }
       if (!settings.textSelectionEnabled) _selectionActive = false;
-      _modeIndex.value = settings.readingMode.index;
-      _sourceIndex.value = settings.translationSource.index;
-      _layoutIndex.value = settings.layoutMode.index;
-      _paletteIndex.value = settings.palette.index;
-      _fontFamilyIndex.value = settings.fontFamily.index;
-      _bodyBold.value = settings.bodyBold;
-      _chineseFontSize.value = settings.chineseFontSize;
-      _japaneseFontSize.value = settings.japaneseFontSize;
-      _lineHeight.value = settings.lineHeight;
-      _paragraphSpacing.value = settings.paragraphSpacing;
-      _japaneseOpacity.value = settings.japaneseOpacity;
-      _pageMargin.value = settings.pageMargin;
-      _readingWidth.value = settings.readingWidth;
-      _columnLayoutIndex.value = settings.columnLayout.index;
-      _orientationIndex.value = settings.orientationPreference.index;
-      _textSelectionEnabled.value = settings.textSelectionEnabled;
-      _tapPageTurnEnabled.value = settings.tapPageTurnEnabled;
-      _oneHandedMode.value = settings.oneHandedMode;
+      if (notify) {
+        _modeIndex.value = settings.readingMode.index;
+        _sourceIndex.value = settings.translationSource.index;
+        _layoutIndex.value = settings.layoutMode.index;
+        _paletteIndex.value = settings.palette.index;
+        _fontFamilyIndex.value = settings.fontFamily.index;
+        _bodyBold.value = settings.bodyBold;
+        _chineseFontSize.value = settings.chineseFontSize;
+        _japaneseFontSize.value = settings.japaneseFontSize;
+        _lineHeight.value = settings.lineHeight;
+        _paragraphSpacing.value = settings.paragraphSpacing;
+        _japaneseOpacity.value = settings.japaneseOpacity;
+        _pageMargin.value = settings.pageMargin;
+        _readingWidth.value = settings.readingWidth;
+        _columnLayoutIndex.value = settings.columnLayout.index;
+        _orientationIndex.value = settings.orientationPreference.index;
+        _textSelectionEnabled.value = settings.textSelectionEnabled;
+        _tapPageTurnEnabled.value = settings.tapPageTurnEnabled;
+        _oneHandedMode.value = settings.oneHandedMode;
+      }
     });
     _refreshChrome();
     if (anchor != null) _rebaseVerticalAnchor(anchor);
@@ -1480,7 +1501,7 @@ class _ReaderScreenState extends State<ReaderScreen>
                 pageLocation?.$2 ?? position?.intraBlockOffset ?? 0,
           )
         : null;
-    if (orientationChanged) {
+    if (notify && orientationChanged) {
       unawaited(_orientationController.apply(settings.orientationPreference));
     }
     if (themeMode != null && themeMode != widget.themeMode) {
@@ -1488,7 +1509,7 @@ class _ReaderScreenState extends State<ReaderScreen>
     }
     if (notify) widget.onSettingsChanged?.call(settings);
     if (restoration != null) await restoration;
-    if (sourceChanged && mounted) {
+    if (notify && sourceChanged && mounted) {
       widget.chapterDataSource?.onTranslationSourceChanged?.call(
         settings.translationSource,
       );
@@ -1736,11 +1757,16 @@ class _ReaderScreenState extends State<ReaderScreen>
     action();
   }
 
+  bool _modalSheetOpen = false;
+
   Future<void> _openSidePanel(Future<void> Function() open) async {
+    if (_modalSheetOpen) return;
+    _modalSheetOpen = true;
     _chromeDismissTimer?.cancel();
     try {
       await open();
     } finally {
+      _modalSheetOpen = false;
       if (mounted) _scheduleChromeDismiss();
     }
   }
@@ -2080,8 +2106,11 @@ class _ReaderScreenState extends State<ReaderScreen>
   }
 
   Widget _buildVerticalReader(Color foreground) {
+    final maxStreamIndex = _windowEnd > _windowStart
+        ? _windowEnd - 1
+        : _windowStart;
     final centerStreamIndex = (_itemIndices[_verticalCenterId] ?? _windowStart)
-        .clamp(_windowStart, _windowEnd);
+        .clamp(_windowStart, maxStreamIndex);
     _verticalCenterId = _items.elementAtOrNull(centerStreamIndex)?.stableId;
     final centerIndex =
         centerStreamIndex - _windowStart + (_windowStart == 0 ? 1 : 0);
@@ -2174,6 +2203,7 @@ class _ReaderScreenState extends State<ReaderScreen>
           constraints.maxWidth,
           availableHeight,
           gap,
+          _trimmedPageLocation,
         );
         final pagination = _paginationKey == paginationKey
             ? _pagination!
@@ -2418,10 +2448,10 @@ class _ReaderScreenState extends State<ReaderScreen>
           activeChapterIndex: currentCatalogIndex < 0 ? 0 : currentCatalogIndex,
           chapterProgress: chapterProgress,
           onChapterSelected: _openCatalogIndex,
-          onCatalog: () => _runChromeAction(_showCatalog),
+          onCatalog: () => unawaited(_openSidePanel(_showCatalog)),
           onMode: () => _runChromeAction(_toggleMode),
-          onSource: () => _runChromeAction(_showTranslationSources),
-          onSettings: () => _runChromeAction(_showSettings),
+          onSource: () => unawaited(_openSidePanel(_showTranslationSources)),
+          onSettings: () => unawaited(_openSidePanel(_showSettings)),
           onBookmark: () => _runChromeAction(_toggleBookmark),
           background: chrome,
           foreground: foreground,
@@ -2533,7 +2563,10 @@ class _ReaderScreenState extends State<ReaderScreen>
                           !_waitingForUserScrollAfterJump &&
                           !_preservingDynamicAnchor &&
                           (notification is ScrollEndNotification ||
-                              notification is ScrollUpdateNotification)) {
+                              (notification is ScrollUpdateNotification &&
+                                  (_chromeVisible ||
+                                      _settings.layoutMode ==
+                                          ReaderLayoutMode.pages)))) {
                         _scheduleAnchorCapture(
                           publish: notification is ScrollEndNotification,
                         );

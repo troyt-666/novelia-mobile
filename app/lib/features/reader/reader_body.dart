@@ -400,13 +400,14 @@ EdgeInsets _paragraphInsets(
   required bool dialogue,
   required bool parallel,
 }) {
-  if (!dialogue)
+  if (!dialogue) {
     return EdgeInsets.fromLTRB(
       settings.pageMargin,
       9,
       settings.pageMargin,
       settings.paragraphSpacing,
     );
+  }
   // Equal indents keep the bilingual gutter centered on the physical fold.
   return EdgeInsets.fromLTRB(
     settings.pageMargin + (parallel ? 8 : 10),
@@ -744,7 +745,16 @@ class _IllustrationBlockView extends StatefulWidget {
 
 class _IllustrationBlockViewState extends State<_IllustrationBlockView> {
   static final Map<String, double> _aspectByUrl = <String, double>{};
+  static const _maxCachedAspects = 256;
   static const _placeholderAspectRatio = 3 / 4;
+
+  static void _recordAspect(String key, double aspect) {
+    _aspectByUrl.remove(key);
+    _aspectByUrl[key] = aspect;
+    while (_aspectByUrl.length > _maxCachedAspects) {
+      _aspectByUrl.remove(_aspectByUrl.keys.first);
+    }
+  }
 
   ImageStream? _stream;
   ImageStreamListener? _listener;
@@ -803,18 +813,19 @@ class _IllustrationBlockViewState extends State<_IllustrationBlockView> {
     _imageProvider = provider;
     if (_aspectByUrl.containsKey(key)) return;
     final stream = provider.resolve(createLocalImageConfiguration(context));
-    _listener = ImageStreamListener((info, _) {
+    _listener = ImageStreamListener((info, synchronousCall) {
       try {
         final height = info.image.height;
         if (height <= 0) return;
         final aspect = info.image.width / height;
-        if (_aspectByUrl[key] == aspect) return;
-        _aspectByUrl[key] = aspect;
-        if (mounted) setState(() {});
+        final changed = _aspectByUrl[key] != aspect;
+        _recordAspect(key, aspect);
+        _stopListening();
+        if (changed && mounted && !synchronousCall) setState(() {});
       } finally {
         info.dispose();
       }
-    }, onError: (_, _) {});
+    }, onError: (_, _) => _stopListening());
     _stream = stream;
     stream.addListener(_listener!);
   }

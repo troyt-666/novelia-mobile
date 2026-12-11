@@ -268,7 +268,7 @@ def is_complete(row: dict) -> bool:
     total = row.get("total_chapters")
     done = row.get("cached_chapters")
     if total is not None and done is not None:
-        return done >= total
+        return total > 0 and done >= total
     return row.get("percent") == 100
 
 
@@ -490,8 +490,8 @@ def write_candidates(path: Path, rows: list[dict], failures: list[dict]) -> None
                     row.get("novel_id") or "",
                     "",
                     row.get("legacy_title", ""),
-                    row.get("cached_chapters") or "",
-                    row.get("total_chapters") or "",
+                    "" if row.get("cached_chapters") is None else row["cached_chapters"],
+                    "" if row.get("total_chapters") is None else row["total_chapters"],
                     "" if row.get("percent") is None else row["percent"],
                     row.get("reason", "未确认"),
                 ]
@@ -502,8 +502,8 @@ def write_candidates(path: Path, rows: list[dict], failures: list[dict]) -> None
                     row["novel_id"],
                     row["provider"],
                     row["legacy_title"],
-                    row["cached_chapters"] or "",
-                    row["total_chapters"] or "",
+                    "" if row["cached_chapters"] is None else row["cached_chapters"],
+                    "" if row["total_chapters"] is None else row["total_chapters"],
                     "" if row["percent"] is None else row["percent"],
                     row.get("exclude_reason", "未纳入本次备份"),
                 ]
@@ -536,8 +536,8 @@ def write_partial(path: Path, rows: list[dict], selected_ids: set[str]) -> None:
                     row["novel_id"],
                     row["provider"],
                     row["legacy_title"],
-                    row["cached_chapters"] or "",
-                    row["total_chapters"] or "",
+                    "" if row["cached_chapters"] is None else row["cached_chapters"],
+                    "" if row["total_chapters"] is None else row["total_chapters"],
                     "" if row["percent"] is None else row["percent"],
                     row.get("last_cached_at") or "",
                     "yes" if included else "no",
@@ -611,10 +611,11 @@ def main() -> int:
         selected = rows
 
     fetched_at_us = now_us()
+    omit_intents = args.no_intents or args.scope == "none"
     novels = [build_novel_row(row, fetched_at_us) for row in selected]
     intents = (
         []
-        if args.no_intents
+        if omit_intents
         else [build_intent(row["novel_id"], args.source, fetched_at_us) for row in selected]
     )
     validate_rows(novels, intents)
@@ -642,7 +643,7 @@ def main() -> int:
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "input": str(args.input),
         "scope": args.scope,
-        "translationSource": None if args.no_intents else args.source,
+        "translationSource": None if omit_intents else args.source,
         "totals": {
             "rows": len(rows) + len(failures),
             "withNovelId": len(rows),

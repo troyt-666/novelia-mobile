@@ -38,6 +38,7 @@ class _WenkuDownloadsScreenState extends State<WenkuDownloadsScreen> {
   List<WenkuDownloadedEpub> _downloads = const [];
   var _loading = true;
   var _failed = false;
+  var _loadGeneration = 0;
 
   @override
   void initState() {
@@ -46,17 +47,25 @@ class _WenkuDownloadsScreenState extends State<WenkuDownloadsScreen> {
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
     setState(() {
       _loading = true;
       _failed = false;
     });
     try {
       final downloads = await widget.store.listDownloads();
-      if (mounted) setState(() => _downloads = downloads);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _downloads = downloads);
+      }
     } on Object {
-      if (mounted) setState(() => _failed = true);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _failed = true);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 

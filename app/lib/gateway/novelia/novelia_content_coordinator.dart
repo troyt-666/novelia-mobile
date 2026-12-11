@@ -307,6 +307,7 @@ class LiveFirstNoveliaContentCoordinator
     } on NoveliaRestrictedContentException {
       _revokeNovel(outline.id);
       return NoveliaContentResult.authenticationRequired(
+        cachedData: _cachedDetails(outline.id),
         failure: const NoveliaGatewayException(
           NoveliaGatewayFailureKind.forbidden,
           'Restricted novel details were rejected.',

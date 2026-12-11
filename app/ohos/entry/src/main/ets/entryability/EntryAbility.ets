@@ -16,8 +16,8 @@ export default class EntryAbility extends FlutterAbility {
   private stopReaderVolumeKeys() {
     if (this.readerVolumeEvents === null) return;
     this.readerVolumeEvents = null;
-    inputConsumer.off('keyPressed', this.volumeUp);
-    inputConsumer.off('keyPressed', this.volumeDown);
+    try { inputConsumer.off('keyPressed', this.volumeUp); } catch (_) {}
+    try { inputConsumer.off('keyPressed', this.volumeDown); } catch (_) {}
   }
 
   cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
@@ -37,6 +37,7 @@ export default class EntryAbility extends FlutterAbility {
     new EventChannel(messenger, 'io.github.troyt666.jfzreader/reader_volume_keys')
       .setStreamHandler({
         onListen: (_args: Any, events: EventSink): void => {
+          this.stopReaderVolumeKeys();
           this.readerVolumeEvents = events;
           try {
             inputConsumer.on('keyPressed', {
@@ -89,7 +90,7 @@ export default class EntryAbility extends FlutterAbility {
     new MethodChannel(messenger, 'io.github.troyt666.jfzreader/external_links')
       .setMethodCallHandler({ onMethodCall: (call: MethodCall, result: MethodResult) => {
         if (call.method !== 'open') { result.notImplemented(); return; }
-        if (typeof call.args !== 'string' || !/^https?:\/\/[^\s/]+/i.test(call.args)) {
+        if (typeof call.args !== 'string' || !/^https?:\/\/[^\s/]+[^\s\x00-\x1f]*$/i.test(call.args)) {
           result.error('invalid_url', 'Only HTTP(S) links are allowed', null);
           return;
         }

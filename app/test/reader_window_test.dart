@@ -131,6 +131,28 @@ void main() {
     },
   );
 
+  test('book reclaims only the system toolbar edge', () {
+    const media = MediaQueryData(
+      size: Size(466, 678),
+      padding: EdgeInsets.only(left: 8, right: 84),
+    );
+    const right = ReaderWindow(
+      sideSlot: Rect.fromLTWH(400, 174, 48, 470),
+      child: SizedBox(),
+    );
+    const left = ReaderWindow(
+      sideSlot: Rect.fromLTWH(18, 174, 48, 470),
+      child: SizedBox(),
+    );
+    expect(right.readingInsets(media), const EdgeInsets.only(left: 8));
+    expect(left.readingInsets(media), const EdgeInsets.only(right: 84));
+    expect(right.controlInsets(media), media.padding);
+    expect(
+      const ReaderWindow(child: SizedBox()).readingInsets(media),
+      media.padding,
+    );
+  });
+
   testWidgets(
     'reading tools change edges and collapse without moving the page',
     (tester) async {
@@ -160,11 +182,8 @@ void main() {
       await tester.pumpAndSettle();
       final book = find.byKey(const ValueKey('reader-stream'));
       final viewport = tester.getRect(book);
-      expect(viewport.right, 872);
-      expect(
-        tester.getCenter(find.byTooltip('目录')).dx,
-        greaterThan(viewport.right),
-      );
+      expect(viewport.right, 920);
+      expect(tester.getCenter(find.byTooltip('目录')).dx, slot.value!.center.dx);
       final controller = tester
           .widget<PageView>(find.byType(PageView))
           .controller!;
@@ -174,11 +193,24 @@ void main() {
       expect(find.byType(ReaderSideTools), findsNothing);
       expect(tester.getRect(book), viewport);
       expect(controller.page, page);
+      // The exact same point belongs to the book when the buttons are hidden.
+      final catalogPoint = Offset(slot.value!.center.dx, slot.value!.top + 72);
+      await tester.tapAt(catalogPoint);
+      await tester.pumpAndSettle();
+      expect(controller.page, page! + 1);
+      final nextPage = controller.page;
       await tester.tapAt(viewport.center);
+      await tester.pumpAndSettle();
+      await tester.tapAt(catalogPoint);
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(controller.page, nextPage);
+      Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+
       await tester.pumpAndSettle();
       slot.value = const Rect.fromLTWH(0, 100, 48, 96);
       await tester.pumpAndSettle();
-      expect(tester.getRect(book).left, 48);
+      expect(tester.getRect(book).left, 0);
       expect(tester.getCenter(find.byTooltip('返回')).dx, lessThan(48));
       await tester.tap(find.byTooltip('更多'));
       await tester.pumpAndSettle();

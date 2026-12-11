@@ -461,6 +461,64 @@ void main() {
     );
     expect(paths, everyElement(isNot(contains('redirected'))));
   });
+
+  test('comments hide authorBlocked entries and fall back anonymously on 401', () async {
+    final authHeaders = <String?>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final serving = server.listen((request) async {
+      authHeaders.add(request.headers.value(HttpHeaders.authorizationHeader));
+      if (request.headers.value(HttpHeaders.authorizationHeader) != null) {
+        request.response.statusCode = HttpStatus.unauthorized;
+        request.response.headers.set(
+          HttpHeaders.wwwAuthenticateHeader,
+          'Bearer error="invalid_token"',
+        );
+      } else {
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'total': 1,
+            'items': [
+              {
+                'id': 42,
+                'subjectKey': 'web-syosetu-n1',
+                'rootId': null,
+                'content': 'blocked body',
+                'authorId': 7,
+                'authorUsername': 'muted',
+                'authorBlocked': true,
+                'status': 0,
+                'createdAt': '2026-12-10T16:43:02Z',
+                'updatedAt': '2026-12-10T16:43:02Z',
+                'replyCount': 0,
+                'replies': {'total': 0, 'items': <Object>[]},
+              },
+            ],
+          }),
+        );
+      }
+      await request.response.close();
+    });
+    addTearDown(serving.cancel);
+    final gateway = HttpNoveliaGateway(
+      baseUri: Uri.parse(
+        'http://${server.address.address}:${server.port}/api/',
+      ),
+      commentsBaseUri: Uri.parse(
+        'http://${server.address.address}:${server.port}/api/v1/external/comment/novel/',
+      ),
+      accessTokenProvider: ({bool forceRefresh = false}) async =>
+          forceRefresh ? null : 'stale-token',
+    );
+    addTearDown(gateway.close);
+
+    final page = await gateway.listComments(
+      const NoveliaNovelKey(providerId: 'syosetu', novelId: 'n1'),
+    );
+    expect(authHeaders, ['Bearer stale-token', null]);
+    expect(page.items.single.hidden, isTrue);
+  });
 }
 
 class _HandshakeHttpClient implements HttpClient {

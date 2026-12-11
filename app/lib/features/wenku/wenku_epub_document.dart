@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -74,6 +75,40 @@ class WenkuEpubDocument {
 
   static const maximumEntryCount = 5000;
   static const maximumExpandedBytes = 256 * 1024 * 1024;
+  static final _safeMimePattern = RegExp(
+    r'^[a-z0-9.+-]+/[a-z0-9.+-]+$',
+    caseSensitive: false,
+  );
+  static const _forbiddenElements = <String>{
+    'script',
+    'iframe',
+    'frame',
+    'frameset',
+    'object',
+    'embed',
+    'applet',
+    'base',
+    'meta',
+    'link',
+    'form',
+    'input',
+    'button',
+    'select',
+    'textarea',
+    'foreignobject',
+    'animate',
+    'set',
+    'animatemotion',
+    'animatetransform',
+  };
+  static const _urlAttributes = <String>{
+    'href',
+    'src',
+    'poster',
+    'action',
+    'formaction',
+    'data',
+  };
 
   final String title;
   final List<WenkuEpubTocEntry> toc;
@@ -81,6 +116,16 @@ class WenkuEpubDocument {
   final Map<String, Uint8List> _entries;
   final Map<String, String> _mediaTypes;
   final String _publicationCss;
+
+  static final String _processScriptNonce = _generateScriptNonce();
+
+  static String _generateScriptNonce() {
+    final random = Random.secure();
+    final bytes = Uint8List.fromList(
+      List<int>.generate(16, (_) => random.nextInt(256)),
+    );
+    return base64Url.encode(bytes).replaceAll('=', '');
+  }
 
   int get spineLength => _spinePaths.length;
 
@@ -101,11 +146,12 @@ class WenkuEpubDocument {
         if (entries.containsKey(path)) {
           throw const FormatException('EPUB contains duplicate entry paths.');
         }
-        expandedBytes += file.size;
+        final content = file.content;
+        expandedBytes += content.length;
         if (expandedBytes > maximumExpandedBytes) {
           throw const FormatException('EPUB expands beyond the safe limit.');
         }
-        entries[path] = file.content;
+        entries[path] = content;
       }
 
       final container = _xml(entries, 'META-INF/container.xml');
@@ -211,17 +257,45 @@ class WenkuEpubDocument {
     required bool? japaneseFirst,
     WenkuEpubPalette palette = WenkuEpubPalette.automatic,
     double japaneseOpacity = .68,
+    int? spineGeneration,
   }) {
-    // ponytail: one document copy per chapter; retain a worker if large EPUB
-    // transfer costs become significant in device profiles.
+    if (index < 0 || index >= _spinePaths.length) {
+      return Future<String>.error(
+        RangeError.index(index, _spinePaths, 'index'),
+      );
+    }
+    final spinePath = _spinePaths[index];
+    final spineBytes = _entries[spinePath]!;
+    final rawSource = utf8.decode(spineBytes, allowMalformed: true);
+    // Copy only this chapter and entries whose filenames appear in it instead
+    // of duplicating the entire archive across the isolate boundary.
+    final subsetEntries = <String, Uint8List>{spinePath: spineBytes};
+    final subsetMediaTypes = <String, String>{};
+    for (final entry in _entries.entries) {
+      if (entry.key == spinePath) continue;
+      final base = p.posix.basename(entry.key);
+      if (rawSource.contains(base) ||
+          rawSource.contains(Uri.encodeComponent(base))) {
+        subsetEntries[entry.key] = entry.value;
+        final mime = _mediaTypes[entry.key];
+        if (mime != null) subsetMediaTypes[entry.key] = mime;
+      }
+    }
+    final publicationCss = _publicationCss;
+    final scriptNonce = _processScriptNonce;
     return Isolate.run(
-      () => htmlForSpine(
-        index,
+      () => _renderSpineHtml(
+        spinePath: spinePath,
+        entries: subsetEntries,
+        mediaTypes: subsetMediaTypes,
+        publicationCss: publicationCss,
+        scriptNonce: scriptNonce,
         dark: dark,
         fontSize: fontSize,
         japaneseFirst: japaneseFirst,
         palette: palette,
         japaneseOpacity: japaneseOpacity,
+        spineGeneration: spineGeneration,
       ),
     );
   }
@@ -233,46 +307,117 @@ class WenkuEpubDocument {
     required bool? japaneseFirst,
     WenkuEpubPalette palette = WenkuEpubPalette.automatic,
     double japaneseOpacity = .68,
+    int? spineGeneration,
   }) {
     if (index < 0 || index >= _spinePaths.length) {
       throw RangeError.index(index, _spinePaths, 'index');
     }
-    final spinePath = _spinePaths[index];
-    final source = utf8.decode(_entries[spinePath]!, allowMalformed: true);
+    return _renderSpineHtml(
+      spinePath: _spinePaths[index],
+      entries: _entries,
+      mediaTypes: _mediaTypes,
+      publicationCss: _publicationCss,
+      scriptNonce: _processScriptNonce,
+      dark: dark,
+      fontSize: fontSize,
+      japaneseFirst: japaneseFirst,
+      palette: palette,
+      japaneseOpacity: japaneseOpacity,
+      spineGeneration: spineGeneration,
+    );
+  }
+
+  static String _renderSpineHtml({
+    required String spinePath,
+    required Map<String, Uint8List> entries,
+    required Map<String, String> mediaTypes,
+    required String publicationCss,
+    required String scriptNonce,
+    required bool dark,
+    required double fontSize,
+    required bool? japaneseFirst,
+    required WenkuEpubPalette palette,
+    required double japaneseOpacity,
+    int? spineGeneration,
+  }) {
+    final source = utf8.decode(entries[spinePath]!, allowMalformed: true);
     final document = XmlDocument.parse(source);
 
-    for (final script
-        in document.descendants
-            .whereType<XmlElement>()
-            .where((element) => element.name.local == 'script')
-            .toList(growable: false)) {
-      script.parent?.children.remove(script);
-    }
-    for (final element in document.descendants.whereType<XmlElement>()) {
-      for (final attribute in element.attributes.toList(growable: false)) {
-        if (attribute.name.local.toLowerCase().startsWith('on')) {
-          element.attributes.remove(attribute);
+    // Strip XML comments, processing instructions, and CDATA sections so
+    // XML-to-HTML5 reparsing cannot trigger mutation XSS or spoof </head>.
+    for (final node in document.descendants.toList(growable: false)) {
+      if (node is XmlComment || node is XmlProcessing) {
+        node.parent?.children.remove(node);
+      } else if (node is XmlCDATA) {
+        final parent = node.parent;
+        if (parent == null) continue;
+        final parentName = parent is XmlElement
+            ? parent.name.local.toLowerCase()
+            : '';
+        if (parentName == 'style' ||
+            parentName == 'title' ||
+            parentName == 'script') {
+          parent.children.remove(node);
+        } else {
+          final idx = parent.children.indexOf(node);
+          if (idx >= 0) {
+            parent.children[idx] = XmlText(node.value);
+          }
         }
       }
-      _inlineResource(element, 'src', spinePath);
-      _inlineResource(element, 'poster', spinePath);
-      if (element.name.local == 'image' || element.name.local == 'use') {
-        _inlineResource(element, 'href', spinePath);
+    }
+
+    for (final element
+        in document.descendants
+            .whereType<XmlElement>()
+            .where(
+              (element) =>
+                  _forbiddenElements.contains(element.name.local.toLowerCase()),
+            )
+            .toList(growable: false)) {
+      element.parent?.children.remove(element);
+    }
+
+    for (final element in document.descendants.whereType<XmlElement>()) {
+      final elementName = element.name.local.toLowerCase();
+      for (final attribute in element.attributes.toList(growable: false)) {
+        final attrName = attribute.name.local.toLowerCase();
+        if (attrName.startsWith('on') ||
+            attrName == 'srcdoc' ||
+            attrName == 'formaction') {
+          element.attributes.remove(attribute);
+          continue;
+        }
+        if (_urlAttributes.contains(attrName) &&
+            _isUnsafeUrlAttributeValue(attribute.value)) {
+          element.attributes.remove(attribute);
+          continue;
+        }
       }
-      if (element.name.local == 'object') {
-        _inlineResource(element, 'data', spinePath);
+      if (elementName == 'style') {
+        final rewritten = _cssForStyleElement(
+          _rewriteCssUrls(element.innerText, spinePath, entries, mediaTypes),
+        );
+        element.children
+          ..clear()
+          ..add(XmlText(rewritten));
+      }
+      _inlineResource(element, 'src', spinePath, entries, mediaTypes);
+      _inlineResource(element, 'poster', spinePath, entries, mediaTypes);
+      if (elementName == 'image' || elementName == 'use') {
+        _inlineResource(element, 'href', spinePath, entries, mediaTypes);
       }
     }
 
     final body = document.descendants
         .whereType<XmlElement>()
-        .where((element) => element.name.local == 'body')
+        .where((element) => element.name.local.toLowerCase() == 'body')
         .firstOrNull;
     if (body != null) {
       final visuals = body.descendants
           .whereType<XmlElement>()
           .where((element) {
-            final name = element.name.local;
+            final name = element.name.local.toLowerCase();
             return name == 'img' || name == 'svg';
           })
           .toList(growable: false);
@@ -285,11 +430,11 @@ class WenkuEpubDocument {
       }
       for (final visualContainer
           in body.descendants.whereType<XmlElement>().where((element) {
-            final name = element.name.local;
+            final name = element.name.local.toLowerCase();
             if (name != 'p' && name != 'figure') return false;
             if (element.innerText.trim().isNotEmpty) return false;
             return element.descendants.whereType<XmlElement>().any((child) {
-              final childName = child.name.local;
+              final childName = child.name.local.toLowerCase();
               return childName == 'img' || childName == 'svg';
             });
           })) {
@@ -303,43 +448,135 @@ class WenkuEpubDocument {
       }
     }
 
-    final html = document.toXmlString(pretty: false);
     final style = _readerCss(
       colors: palette.resolve(systemDark: dark),
       fontSize: fontSize,
       japaneseOpacity: japaneseOpacity,
     );
-    final additions =
-        '''
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<style>${_cssForStyleElement(_publicationCss)}</style>
-<style>$style</style>
-''';
-    final withHead = html.contains('</head>')
-        ? html.replaceFirst('</head>', '$additions</head>')
-        : html.replaceFirst(RegExp(r'<body\b'), '<head>$additions</head><body');
-    return withHead.replaceFirst(
-      '</body>',
-      '${_readerScript(japaneseFirst: japaneseFirst)}</body>',
+    final cspMeta = XmlElement(
+      XmlName('meta'),
+      [
+        XmlAttribute(XmlName('http-equiv'), 'Content-Security-Policy'),
+        XmlAttribute(
+          XmlName('content'),
+          "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'nonce-$scriptNonce'",
+        ),
+      ],
     );
+    final viewportMeta = XmlElement(
+      XmlName('meta'),
+      [
+        XmlAttribute(XmlName('name'), 'viewport'),
+        XmlAttribute(
+          XmlName('content'),
+          'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no',
+        ),
+      ],
+    );
+    final pubStyleEl = XmlElement(
+      XmlName('style'),
+      const [],
+      [XmlText(_cssForStyleElement(publicationCss))],
+    );
+    final readerStyleEl = XmlElement(
+      XmlName('style'),
+      const [],
+      [XmlText(style)],
+    );
+
+    final head = document.descendants
+        .whereType<XmlElement>()
+        .where((element) => element.name.local.toLowerCase() == 'head')
+        .firstOrNull;
+    if (head != null) {
+      // Insert CSP and viewport first so they take effect before any other head nodes.
+      head.children.insertAll(0, [cspMeta, viewportMeta]);
+      head.children.addAll([pubStyleEl, readerStyleEl]);
+    } else if (body != null && body.parent != null) {
+      final newHead = XmlElement(
+        XmlName('head'),
+        const [],
+        [cspMeta, viewportMeta, pubStyleEl, readerStyleEl],
+      );
+      final bodyIdx = body.parent!.children.indexOf(body);
+      body.parent!.children.insert(bodyIdx, newHead);
+    } else {
+      document.rootElement.children.insertAll(0, [
+        cspMeta,
+        viewportMeta,
+        pubStyleEl,
+        readerStyleEl,
+      ]);
+    }
+
+    final html = document.toXmlString(pretty: false);
+    final scriptTag = _readerScript(
+      japaneseFirst: japaneseFirst,
+      nonce: scriptNonce,
+      spineGeneration: spineGeneration,
+    );
+    final closingBody = RegExp(r'</body>', caseSensitive: false);
+    final match = closingBody.allMatches(html).lastOrNull;
+    if (match != null) {
+      return '${html.substring(0, match.start)}$scriptTag${html.substring(match.start)}';
+    }
+    return '$html$scriptTag';
   }
 
-  void _inlineResource(XmlElement element, String localName, String spinePath) {
-    final attribute = element.attributes
-        .where((attribute) => attribute.name.local == localName)
-        .firstOrNull;
-    final value = attribute?.value;
-    if (attribute == null || value == null || value.startsWith('data:')) return;
-    final uri = Uri.tryParse(value);
-    if (uri == null || uri.hasScheme || value.startsWith('#')) return;
-    final path = _resolve(
-      p.posix.dirname(spinePath),
-      Uri.decodeComponent(uri.path),
-    );
-    final data = _entries[path];
-    if (data == null) return;
-    attribute.value = _dataUri(data, _mediaTypes[path] ?? _mimeFor(path));
+  static bool _isUnsafeUrlAttributeValue(String rawValue) {
+    final normalized = rawValue.replaceAll(RegExp(r'[\u0000-\u0020]+'), '').toLowerCase();
+    if (normalized.startsWith('javascript:') ||
+        normalized.startsWith('vbscript:')) {
+      return true;
+    }
+    if (normalized.startsWith('data:')) {
+      // Allow safe raster/font data URIs; block executable HTML/SVG data URIs.
+      const allowedDataPrefixes = [
+        'data:image/png',
+        'data:image/jpeg',
+        'data:image/jpg',
+        'data:image/gif',
+        'data:image/webp',
+        'data:image/avif',
+        'data:image/bmp',
+        'data:font/',
+        'data:application/font',
+      ];
+      return !allowedDataPrefixes.any(normalized.startsWith);
+    }
+    return false;
+  }
+
+  static void _inlineResource(
+    XmlElement element,
+    String localName,
+    String spinePath,
+    Map<String, Uint8List> entries,
+    Map<String, String> mediaTypes,
+  ) {
+    final targetName = localName.toLowerCase();
+    for (final attribute in element.attributes) {
+      if (attribute.name.local.toLowerCase() != targetName) continue;
+      final value = attribute.value;
+      if (value.startsWith('data:') || value.startsWith('#')) continue;
+      final uri = Uri.tryParse(value);
+      if (uri == null || uri.hasScheme) continue;
+      final path = _resolve(
+        p.posix.dirname(spinePath),
+        _safeDecodeComponent(uri.path),
+      );
+      final data = entries[path];
+      if (data == null) continue;
+      attribute.value = _dataUri(data, mediaTypes[path] ?? _mimeFor(path));
+    }
+  }
+
+  static String _safeDecodeComponent(String value) {
+    try {
+      return Uri.decodeComponent(value);
+    } on ArgumentError {
+      return value;
+    }
   }
 
   static XmlDocument _xml(Map<String, Uint8List> entries, String path) {
@@ -396,11 +633,15 @@ class WenkuEpubDocument {
     if (uri == null || uri.hasScheme) return 'url()';
     final path = _resolve(
       p.posix.dirname(cssPath),
-      Uri.decodeComponent(uri.path),
+      _safeDecodeComponent(uri.path),
     );
     final data = entries[path];
     if (data == null) return 'url()';
-    return 'url("${_dataUri(data, mediaTypes[path] ?? _mimeFor(path))}")';
+    final rawMime = mediaTypes[path] ?? _mimeFor(path);
+    final safeMime = _safeMimePattern.hasMatch(rawMime)
+        ? rawMime
+        : _mimeFor(path);
+    return 'url("${_dataUri(data, safeMime)}")';
   });
 
   static String _archivePath(String value) {
@@ -468,6 +709,7 @@ html {
   --reader-block-padding: clamp(60px, 8vh, 84px);
   --reader-background: $background;
   --reader-foreground: $foreground;
+  --reader-font-size: ${fontSize.toStringAsFixed(1)}px;
   --reader-japanese-opacity: ${japaneseOpacity.clamp(0.35, 1).toStringAsFixed(2)};
   writing-mode: horizontal-tb !important;
   -webkit-writing-mode: horizontal-tb !important;
@@ -477,7 +719,7 @@ html {
 body {
   box-sizing: border-box; background: var(--reader-background) !important; color: var(--reader-foreground) !important;
   font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Yu Gothic", "Hiragino Kaku Gothic ProN", sans-serif !important;
-  font-size: ${fontSize.toStringAsFixed(1)}px !important; line-height: 1.9 !important; letter-spacing: .015em;
+  font-size: var(--reader-font-size) !important; line-height: 1.9 !important; letter-spacing: .015em;
   padding: var(--reader-block-padding) var(--reader-inline-padding) !important;
   margin: 0 !important; overflow-wrap: anywhere; word-break: normal;
   writing-mode: horizontal-tb !important; -webkit-writing-mode: horizontal-tb !important;
@@ -554,12 +796,22 @@ a { color: inherit; }
 String _cssForStyleElement(String css) =>
     css.replaceAll(RegExp(r'</style', caseSensitive: false), r'<\/style');
 
-String _readerScript({required bool? japaneseFirst}) {
+String _readerScript({
+  required bool? japaneseFirst,
+  required String nonce,
+  int? spineGeneration,
+}) {
   final originalIsFirst = japaneseFirst?.toString() ?? 'null';
+  final gen = spineGeneration?.toString() ?? 'null';
   return '''
-<script>
+<script nonce="$nonce">
 (() => {
   const originalIsFirst = $originalIsFirst;
+  const spineGeneration = $gen;
+  const postBridge = payload => {
+    if (spineGeneration !== null) payload.gen = spineGeneration;
+    ReaderBridge.postMessage(JSON.stringify(payload));
+  };
   const root = document.scrollingElement || document.documentElement;
   const current = () => window.scrollX;
   // Match mature EPUB engines: the viewport is the fixed pagination delta,
@@ -620,7 +872,7 @@ String _readerScript({required bool? japaneseFirst}) {
     const y = parseFloat(padding.paddingTop) + parseFloat(padding.lineHeight) / 2;
     const element = document.elementFromPoint(x, y);
     visibleAnchor = element?.closest('img,svg') || document.caretRangeFromPoint?.(x, y) || null;
-    ReaderBridge.postMessage(JSON.stringify(state));
+    postBridge(state);
   };
   const scrollToPage = (page, smooth = true) => window.scrollTo({
     left: clampPage(page) * pageDelta(),
@@ -631,7 +883,7 @@ String _readerScript({required bool? japaneseFirst}) {
     logicalPage = clampPage(page);
     scrollToPage(logicalPage, smooth);
   };
-  const sendAction = action => ReaderBridge.postMessage(JSON.stringify({action}));
+  const sendAction = action => postBridge({action});
   window.readerSetAppearance = (background, foreground, originalOpacity) => {
     root.style.setProperty('--reader-background', String(background));
     root.style.setProperty('--reader-foreground', String(foreground));
@@ -639,6 +891,11 @@ String _readerScript({required bool? japaneseFirst}) {
       '--reader-japanese-opacity',
       String(Math.max(.35, Math.min(1, Number(originalOpacity) || .68)))
     );
+  };
+  window.readerSetFontSize = size => {
+    const px = Math.max(12, Math.min(40, Number(size) || 18));
+    root.style.setProperty('--reader-font-size', px.toFixed(1) + 'px');
+    reflow();
   };
   const applyPendingLocation = () => {
     if (!layoutReady || !pendingLocation) return;
@@ -656,7 +913,7 @@ String _readerScript({required bool? japaneseFirst}) {
       // A progression of 1 resolves to the final logical page, never the raw
       // end of scrollWidth and never the start of the previous resource.
       const normalized = Math.max(0, Math.min(1, Number(location.fraction) || 0));
-      moveToPage(Math.floor(normalized * lastPageIndex()), false);
+      moveToPage(Math.floor(normalized * lastPageIndex() + 1e-9), false);
     }
     report();
   };
@@ -783,16 +1040,24 @@ String _readerScript({required bool? japaneseFirst}) {
   let suppressClickUntil = 0;
   document.addEventListener('pointerdown', event => {
     if (!event.isPrimary) return;
+    // Leave the leading edge clear for the system interactive back swipe.
+    if (event.clientX < 24) {
+      pointerStart = null;
+      return;
+    }
     pointerStart = {x: event.clientX, y: event.clientY, dragging: false};
   }, {passive: true});
   document.addEventListener('pointermove', event => {
     if (!pointerStart) return;
+    if (window.getSelection()?.toString()) {
+      pointerStart = null;
+      return;
+    }
     const dx = event.clientX - pointerStart.x;
     const dy = event.clientY - pointerStart.y;
     if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
       pointerStart.dragging = true;
       event.preventDefault();
-      window.getSelection()?.removeAllRanges();
     }
   }, {passive: false});
   document.addEventListener('pointerup', event => {
@@ -813,7 +1078,7 @@ String _readerScript({required bool? japaneseFirst}) {
     const ratio = event.clientX / Math.max(1, window.innerWidth);
     if (ratio < .36) sendAction('previous');
     else if (ratio > .64) sendAction('next');
-    else ReaderBridge.postMessage(JSON.stringify({tap: true}));
+    else postBridge({tap: true});
   }, true);
   let wheelDistance = 0;
   let wheelReset;
