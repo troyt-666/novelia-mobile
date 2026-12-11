@@ -10,6 +10,16 @@ on:
         description: Existing GitHub Release tag to build and update
         required: true
         type: string
+      harmony_only:
+        description: Build and attach only HarmonyOS (unsigned HAP + optional AppTest)
+        required: false
+        default: false
+        type: boolean
+      publish_harmony_apptest:
+        description: Submit the signed HarmonyOS APP to Huawei AppTest internal group
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -65,6 +75,7 @@ jobs:
   android:
     name: Build signed Android APK
     needs: checks
+    if: ${{ !inputs.harmony_only }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out release tag
@@ -157,6 +168,7 @@ jobs:
   ios:
     name: Build unsigned iOS IPA
     needs: checks
+    if: ${{ !inputs.harmony_only }}
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -233,6 +245,7 @@ jobs:
   macos:
     name: Build macOS DMG
     needs: checks
+    if: ${{ !inputs.harmony_only }}
     runs-on: macos-15
     steps:
       - name: Check out release tag
@@ -326,9 +339,232 @@ jobs:
           compression-level: 0
           overwrite: true
 
+  harmony:
+    name: Build HarmonyOS HAP and AppTest
+    needs: checks
+    runs-on: macos-15
+    env:
+      HARMONY_FLUTTER_TAG: '3.44.9+ohos-0.0.1-canary1'
+      HARMONY_FLUTTER_COMMIT: '39285df71a97ffe0c23241dcc459d997a9d8b7c6'
+      HARMONY_CLT_REPO: 'troyt-666/harmonyos-toolchain'
+      HARMONY_CLT_TAG: 'clt-26.0.0.821-mac-arm64'
+      HARMONY_CLT_ARCHIVE: 'harmony-clt-26.0.0.821-mac-arm64.tar.gz'
+      HARMONY_CLT_SHA256: '1f146d5f9d9bfdfa5b840f433e23df509e515cd44ce45306ea8ff2aebe3c9a0b'
+      HARMONY_CLT_DIR_NAME: 'harmony-command-line-tools-26.0.0.821'
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache Flutter OHOS SDK
+        id: cache-flutter-ohos
+        uses: actions/cache@v4
+        with:
+          path: ~/development/flutter-ohos
+          key: flutter-ohos-mac-arm64-${{ env.HARMONY_FLUTTER_COMMIT }}
+
+      - name: Install Flutter OHOS SDK
+        if: steps.cache-flutter-ohos.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/development"
+          rm -rf "$HOME/development/flutter-ohos"
+          git clone --depth 1 --branch "$HARMONY_FLUTTER_TAG" \
+            https://gitcode.com/CPF-Flutter/flutter_flutter.git \
+            "$HOME/development/flutter-ohos"
+          test "$(git -C "$HOME/development/flutter-ohos" rev-parse HEAD)" = "$HARMONY_FLUTTER_COMMIT"
+          "$HOME/development/flutter-ohos/bin/flutter" --no-version-check --version
+
+      - name: Cache HarmonyOS Command Line Tools
+        id: cache-harmony-clt
+        uses: actions/cache@v4
+        with:
+          path: ~/development/harmony-command-line-tools-26.0.0.821
+          key: harmony-clt-mac-arm64-${{ env.HARMONY_CLT_TAG }}-${{ env.HARMONY_CLT_SHA256 }}
+
+      - name: Download HarmonyOS Command Line Tools
+        if: steps.cache-harmony-clt.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HARMONY_CLT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN}" ]]; then
+            echo "Missing GitHub secret HARMONY_CLT_TOKEN (read-only fine-grained PAT for $HARMONY_CLT_REPO)." >&2
+            exit 1
+          fi
+          tmp_clt="$RUNNER_TEMP/harmony-clt"
+          rm -rf "$tmp_clt"
+          mkdir -p "$tmp_clt" "$HOME/development"
+          gh release download "$HARMONY_CLT_TAG" \
+            --repo "$HARMONY_CLT_REPO" \
+            --dir "$tmp_clt" \
+            --pattern "${HARMONY_CLT_ARCHIVE}.*"
+          (
+            cd "$tmp_clt"
+            cat "${HARMONY_CLT_ARCHIVE}.part."* > "$HARMONY_CLT_ARCHIVE"
+            printf '%s  %s\n' "$HARMONY_CLT_SHA256" "$HARMONY_CLT_ARCHIVE" | shasum -a 256 -c -
+            tar -xzf "$HARMONY_CLT_ARCHIVE" -C "$HOME/development"
+          )
+          rm -rf "$tmp_clt"
+          ln -sfn tool "$HOME/development/$HARMONY_CLT_DIR_NAME/tools"
+
+      - name: Configure HarmonyOS environment
+        run: |
+          set -euo pipefail
+          clt="$HOME/development/$HARMONY_CLT_DIR_NAME"
+          test -d "$clt/sdk/default/openharmony/native/sysroot"
+          ln -sfn tool "$clt/tools"
+          echo "DEVECO_CLI_CLT_PATH=$clt" >> "$GITHUB_ENV"
+          echo "DEVECO_SDK_HOME=$clt/sdk" >> "$GITHUB_ENV"
+          echo "DEVECO_NODE_HOME=$clt/tool/node" >> "$GITHUB_ENV"
+          echo "$HOME/development/flutter-ohos/bin" >> "$GITHUB_PATH"
+          echo "$clt/bin" >> "$GITHUB_PATH"
+          echo "$clt/tool/node/bin" >> "$GITHUB_PATH"
+
+      - name: Write HarmonyOS signing materials
+        env:
+          HARMONY_RELEASE_P12_BASE64: ${{ secrets.HARMONY_RELEASE_P12_BASE64 }}
+          HARMONY_RELEASE_CER_BASE64: ${{ secrets.HARMONY_RELEASE_CER_BASE64 }}
+          HARMONY_RELEASE_P7B_BASE64: ${{ secrets.HARMONY_RELEASE_P7B_BASE64 }}
+          HARMONY_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.HARMONY_RELEASE_KEYSTORE_PASSWORD }}
+          HARMONY_AGC_SERVICE_ACCOUNT_BASE64: ${{ secrets.HARMONY_AGC_SERVICE_ACCOUNT_BASE64 }}
+        run: |
+          set -euo pipefail
+          for name in \
+            HARMONY_RELEASE_P12_BASE64 \
+            HARMONY_RELEASE_CER_BASE64 \
+            HARMONY_RELEASE_P7B_BASE64 \
+            HARMONY_RELEASE_KEYSTORE_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "Missing GitHub secret $name." >&2
+              exit 1
+            fi
+          done
+          sign_root="$HOME/development/jfzreader-signing"
+          sign_dir="$sign_root/harmony-release"
+          mkdir -p "$sign_dir"
+          chmod 700 "$sign_root" "$sign_dir"
+          printf '%s' "$HARMONY_RELEASE_P12_BASE64" | base64 --decode > "$sign_dir/jfzreader-release.p12"
+          printf '%s' "$HARMONY_RELEASE_CER_BASE64" | base64 --decode > "$sign_dir/jfzreader-release.cer"
+          printf '%s' "$HARMONY_RELEASE_P7B_BASE64" | base64 --decode > "$sign_dir/jfzreader-release.p7b"
+          printf '%s\n' "$HARMONY_RELEASE_KEYSTORE_PASSWORD" > "$sign_dir/keystore-password.txt"
+          chmod 600 "$sign_dir"/*
+          if [[ -n "${HARMONY_AGC_SERVICE_ACCOUNT_BASE64}" ]]; then
+            printf '%s' "$HARMONY_AGC_SERVICE_ACCOUNT_BASE64" | base64 --decode > "$sign_root/agc-service-account.json"
+            chmod 600 "$sign_root/agc-service-account.json"
+          fi
+
+      - name: Build and sign HarmonyOS AppTest APP
+        working-directory: app
+        run: |
+          set -euo pipefail
+          app_release="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)"
+          build_code="${app_release##*+}"
+          if ! python3 tool/harmony_apptest.py build; then
+            echo "=== build.log (tail) ===" >&2
+            tail -n 120 "build/apptest-${build_code}/build.log" >&2 || true
+            echo "=== sign.log ===" >&2
+            cat "build/apptest-${build_code}/sign.log" >&2 || true
+            exit 1
+          fi
+
+      - name: Extract and verify unsigned HarmonyOS HAP
+        env:
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG//\//-}"
+          app_release="$(sed -n 's/^version:[[:space:]]*//p' app/pubspec.yaml)"
+          app_version="${app_release%+*}"
+          build_code="${app_release##*+}"
+          unsigned_app="app/build/harmony/app/build/ohos/app/ohos-default-unsigned.app"
+          test -s "$unsigned_app"
+          mkdir -p dist
+          out_hap="dist/JFZ-Reader-${tag}-harmony-unsigned.hap"
+          python3 - "$unsigned_app" "$out_hap" "$app_version" "$build_code" <<'PY'
+          import hashlib, json, sys, zipfile
+          unsigned_app, out_hap, expected_name, expected_code = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+          with zipfile.ZipFile(unsigned_app) as zf:
+              haps = [n for n in zf.namelist() if n.endswith('.hap')]
+              assert haps == ['entry-default.hap'], f'Unexpected HAP entries: {haps}'
+              hap_bytes = zf.read('entry-default.hap')
+          with open(out_hap, 'wb') as f:
+              f.write(hap_bytes)
+          with zipfile.ZipFile(out_hap) as hap_zf:
+              app_meta = json.loads(hap_zf.read('module.json'))['app']
+          assert app_meta['bundleName'] == 'io.github.troyt666.jfzreader.hm', app_meta
+          assert app_meta['versionName'] == expected_name, app_meta
+          assert int(app_meta['versionCode']) == expected_code, app_meta
+          assert app_meta.get('buildMode') == 'release' and app_meta.get('debug') is False, app_meta
+          print(f'Verified unsigned HAP: {out_hap} ({len(hap_bytes)} bytes, sha256={hashlib.sha256(hap_bytes).hexdigest()})')
+          PY
+          sign_jar="$DEVECO_SDK_HOME/default/openharmony/toolchains/lib/hap-sign-tool.jar"
+          if java -jar "$sign_jar" verify-hap -inFile "$out_hap" -outCertChain "$RUNNER_TEMP/hap.cer" -outProfile "$RUNNER_TEMP/hap.p7b" >/dev/null 2>&1; then
+            echo "Expected unsigned HAP, but verify-hap succeeded." >&2
+            exit 1
+          fi
+
+      - name: Upload HarmonyOS unsigned HAP artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: jfzreader-release-harmony
+          path: dist/*-harmony-unsigned.hap
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+      - name: Submit signed APP to Huawei AppTest
+        if: ${{ github.event_name == 'push' || inputs.publish_harmony_apptest != false }}
+        working-directory: app
+        run: |
+          set -euo pipefail
+          cred="$HOME/development/jfzreader-signing/agc-service-account.json"
+          if [[ ! -s "$cred" ]]; then
+            echo "HARMONY_AGC_SERVICE_ACCOUNT_BASE64 is not configured; skipping AppTest submission."
+            exit 0
+          fi
+          app_release="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)"
+          app_version="${app_release%+*}"
+          build_code="${app_release##*+}"
+          pkg="build/apptest-${build_code}/JFZ-Reader-${app_version}-${build_code}-AppTest.app"
+          test -s "$pkg"
+          already_present="$(python3 tool/harmony_apptest.py status | python3 -c '
+          import json, sys
+          target = int(sys.argv[1])
+          versions = json.load(sys.stdin)
+          matches = [v for v in versions if any(int(p.get("versionCode", -1)) == target for p in v.get("packageList", []))]
+          print(matches[0]["versionId"] if matches else "")
+          ' "$build_code")"
+          if [[ -n "$already_present" ]]; then
+            echo "AGC already contains build $build_code (versionId=$already_present); skipping duplicate submission."
+            python3 tool/harmony_apptest.py status --version-id "$already_present"
+            exit 0
+          fi
+          notes_file="build/apptest-${build_code}/release-notes.txt"
+          printf 'JFZ Reader %s（%s）内部测试版：修复安全与性能问题，适配上游登录与评论接口，并完成核心模块架构重构。\n' \
+            "$app_version" "$build_code" > "$notes_file"
+          python3 tool/harmony_apptest.py publish \
+            --package "$pkg" \
+            --notes-file "$notes_file" \
+            --group 内部测试
+
+      - name: Clean up HarmonyOS signing materials
+        if: always()
+        run: rm -rf "$HOME/development/jfzreader-signing"
+
   publish:
     name: Attach assets to GitHub Release
-    needs: [android, ios, macos]
+    needs: [checks, android, ios, macos, harmony]
+    if: ${{ always() && needs.checks.result == 'success' && needs.harmony.result == 'success' && (inputs.harmony_only || (needs.android.result == 'success' && needs.ios.result == 'success' && needs.macos.result == 'success')) }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -344,16 +580,20 @@ jobs:
       - name: Validate release assets
         env:
           RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          HARMONY_ONLY: ${{ inputs.harmony_only }}
         run: |
           set -euo pipefail
           tag="${RELEASE_TAG//\//-}"
-          for asset in \
-            "dist/JFZ-Reader-${tag}-android.apk" \
-            "dist/JFZ-Reader-${tag}-ios-unsigned.ipa" \
-            "dist/JFZ-Reader-${tag}-macos.dmg" \
-            "dist/JFZ-Reader-${tag}-macos.sparkle-signature"; do
-            test -s "$asset"
-          done
+          test -s "dist/JFZ-Reader-${tag}-harmony-unsigned.hap"
+          if [[ "${HARMONY_ONLY}" != "true" ]]; then
+            for asset in \
+              "dist/JFZ-Reader-${tag}-android.apk" \
+              "dist/JFZ-Reader-${tag}-ios-unsigned.ipa" \
+              "dist/JFZ-Reader-${tag}-macos.dmg" \
+              "dist/JFZ-Reader-${tag}-macos.sparkle-signature"; do
+              test -s "$asset"
+            done
+          fi
           find dist -maxdepth 1 -type f -print
 
       - name: Create GitHub Release if needed
@@ -376,27 +616,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ env.RELEASE_TAG }}
+          HARMONY_ONLY: ${{ inputs.harmony_only }}
         run: |
           set -euo pipefail
           tag="${RELEASE_TAG//\//-}"
+          assets=("dist/JFZ-Reader-${tag}-harmony-unsigned.hap")
+          if [[ "${HARMONY_ONLY}" != "true" ]]; then
+            assets+=(
+              "dist/JFZ-Reader-${tag}-android.apk"
+              "dist/JFZ-Reader-${tag}-ios-unsigned.ipa"
+              "dist/JFZ-Reader-${tag}-macos.dmg"
+            )
+          fi
           gh release upload "$RELEASE_TAG" \
-            "dist/JFZ-Reader-${tag}-android.apk" \
-            "dist/JFZ-Reader-${tag}-ios-unsigned.ipa" \
-            "dist/JFZ-Reader-${tag}-macos.dmg" \
+            "${assets[@]}" \
             --repo "$GH_REPO" \
             --clobber
 
-  update-feeds:
-    name: Publish update feeds
+  build-update-feeds:
+    name: Build update feeds
     needs: publish
+    if: ${{ !inputs.harmony_only }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Check out release tag
         uses: actions/checkout@v7
@@ -455,6 +698,18 @@ jobs:
         with:
           path: update-site
 
+  update-feeds:
+    name: Deploy update feeds
+    needs: build-update-feeds
+    if: ${{ !inputs.harmony_only }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy update feeds to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

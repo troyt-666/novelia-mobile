@@ -60,6 +60,24 @@ requires the tag to exactly match the `version` in `app/pubspec.yaml`, runs
   It is not an Ad Hoc or App Store build.
 - `JFZ-Reader-<tag>-macos.dmg` — DMG containing the macOS release `.app`.
   Notarization is not performed.
+- `JFZ-Reader-<tag>-harmony-unsigned.hap` — unsigned HarmonyOS release HAP
+  extracted from the freshly built unsigned APP on `macos-15` using the pinned
+  Flutter OHOS SDK (`3.44.9+ohos-0.0.1-canary1`) and private HarmonyOS Command
+  Line Tools archive (`troyt-666/harmonyos-toolchain`). When
+  `HARMONY_AGC_SERVICE_ACCOUNT_BASE64` is configured, the job also submits the
+  release-signed APP to the Huawei AppTest `内部测试` group via
+  `app/tool/harmony_apptest.py`.
+
+HarmonyOS CI requires these repository secrets:
+
+- `HARMONY_CLT_TOKEN` — read-only fine-grained PAT scoped to
+  `troyt-666/harmonyos-toolchain` (`Contents: Read-only`)
+- `HARMONY_RELEASE_P12_BASE64` — base64 of `jfzreader-release.p12`
+- `HARMONY_RELEASE_CER_BASE64` — base64 of `jfzreader-release.cer`
+- `HARMONY_RELEASE_P7B_BASE64` — base64 of `jfzreader-release.p7b`
+- `HARMONY_RELEASE_KEYSTORE_PASSWORD`
+- `HARMONY_AGC_SERVICE_ACCOUNT_BASE64` — base64 of `agc-service-account.json`
+  (optional; enables automatic AppTest submission)
 
 If the GitHub Release for that tag does not exist yet, the publish job creates
 it and uploads the assets. Re-running the workflow replaces the assets.
